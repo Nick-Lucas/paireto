@@ -27,6 +27,7 @@ import {
   type ScopedChanges,
 } from "../git/DiffService.js";
 import type { WorkspaceRootCatalog } from "../git/WorkspaceRootCatalog.js";
+import { gitUriFilePath } from "../git/gitUri.js";
 import { TurnReviewState } from "./TurnReviewState.js";
 import { log } from "../log.js";
 import type { ReviewStore } from "../storage/ReviewStore.js";
@@ -289,11 +290,7 @@ export class ReviewController implements vscode.Disposable {
       "Paireto: Add Comment",
       Schemes.review,
       { prompt: "Add a review comment", placeHolder: "Leave a comment for Claude" },
-      (doc) =>
-        doc.uri.scheme === Schemes.review ||
-        (doc.uri.scheme === Schemes.changeset &&
-          ![undefined, PLAN_DOC_ID].includes(changesetIdFromDocUri(doc.uri))) ||
-        (doc.uri.scheme === "file" && this.isChangedFileDoc(doc.uri)),
+      (doc) => this.isCommentable(doc),
     );
 
     const reg = vscode.commands.registerCommand;
@@ -1805,6 +1802,21 @@ export class ReviewController implements vscode.Disposable {
     return changes ? isFileEditable(file, changes) : false;
   }
 
+  private isCommentable(doc: Pick<vscode.TextDocument, "uri">): boolean {
+    const { uri } = doc;
+    if (uri.scheme === Schemes.review) {
+      return true;
+    }
+    if (uri.scheme === Schemes.changeset) {
+      return ![undefined, PLAN_DOC_ID].includes(changesetIdFromDocUri(uri));
+    }
+    if (uri.scheme === "file") {
+      return this.isChangedFileDoc(uri);
+    }
+    const graphPath = gitUriFilePath(uri);
+    return graphPath !== undefined && this.roots.gitRootForPath(graphPath) !== undefined;
+  }
+
   /** True if a `file:` doc is one of the repo's changed files (so its diff is commentable). */
   private isChangedFileDoc(uri: vscode.Uri): boolean {
     const root = this.roots.gitRootForPath(uri.fsPath);
@@ -2061,15 +2073,16 @@ export class ReviewController implements vscode.Disposable {
       }
       return { repoRoot, side, relPath };
     }
-    const root = uri.scheme === "file" ? this.roots.gitRootForPath(uri.fsPath) : undefined;
-    if (root) {
-      return {
-        repoRoot: root.repoRoot,
-        side: "modified",
-        relPath: repoRelativePath(root.repoRoot, uri.fsPath),
-      };
+    const filePath = uri.scheme === "file" ? uri.fsPath : gitUriFilePath(uri);
+    const root = filePath === undefined ? undefined : this.roots.gitRootForPath(filePath);
+    if (filePath === undefined || !root) {
+      return undefined;
     }
-    return undefined;
+    return {
+      repoRoot: root.repoRoot,
+      side: isDiffOriginal(uri) ? "base" : "modified",
+      relPath: repoRelativePath(root.repoRoot, filePath),
+    };
   }
 
   /** Resolve the exact open-tab state that produced a comment, especially for partially staged files. */
@@ -3172,4 +3185,14 @@ async function visibleEditorFor(
       }
     });
   });
+}
+
+function isDiffOriginal(uri: vscode.Uri): boolean {
+  const key = uri.toString();
+  return vscode.window.tabGroups.all.some((group) =>
+    group.tabs.some(
+      (tab) =>
+        tab.input instanceof vscode.TabInputTextDiff && tab.input.original.toString() === key,
+    ),
+  );
 }
