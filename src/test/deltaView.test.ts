@@ -136,6 +136,45 @@ suite("Delta view — net changes against Compare To", () => {
     }
   });
 
+  test("work that lands on the Compare To branch after the fork is not part of the changes", async () => {
+    const { root, git, write } = makeRepo();
+    try {
+      git(["checkout", "-q", "-b", "feature"]);
+      write("feature.txt", "feature\n");
+      git(["add", "feature.txt"]);
+      git(["commit", "-q", "-m", "feature"]);
+      git(["checkout", "-q", "main"]);
+      write("main-only.txt", "main\n");
+      write("base.txt", "one\ntwo\n");
+      git(["add", "."]);
+      git(["commit", "-q", "-m", "main moves on"]);
+      git(["checkout", "-q", "feature"]);
+      write("work.txt", "work\n");
+
+      const diff = new DiffService();
+      for (const compareTo of [{ kind: "default" }, { kind: "ref", ref: "main" }] as const) {
+        const changes = await diff.getChanges(root, compareTo);
+        const paths = (files: { path: string }[]): string[] => files.map((f) => f.path);
+        assert.deepStrictEqual(
+          {
+            committed: paths(changes.committed),
+            net: paths(changes.net),
+            compareRef: changes.compareRef,
+          },
+          {
+            committed: ["feature.txt"],
+            net: ["feature.txt", "work.txt"],
+            compareRef: git(["merge-base", "main", "HEAD"]),
+          },
+          `Compare To ${compareTo.kind}`,
+        );
+        assert.strictEqual(changes.compareLabel, "main");
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("an untracked file is part of the net changes", async () => {
     const { root, write } = makeRepo();
     try {
