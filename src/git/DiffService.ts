@@ -93,7 +93,10 @@ export class DiffService {
   /** Build the grouped Changes model for the given Compare-To point. */
   async getChanges(repoRoot: string, compareTo: CompareTo): Promise<ChangesModel> {
     const resolved = await this.resolveCompareTo(repoRoot, compareTo);
-    const { staged, unstaged, committed, net } = await this.scan(repoRoot, resolved.ref);
+    const compareRef =
+      resolved.ref &&
+      ((await gitSafe(repoRoot, ["merge-base", resolved.ref, "HEAD"])).trim() || resolved.ref);
+    const { staged, unstaged, committed, net } = await this.scan(repoRoot, compareRef);
     const sort = (a: { path: string }, b: { path: string }): number => a.path.localeCompare(b.path);
     return {
       staged: staged.sort(sort),
@@ -101,7 +104,7 @@ export class DiffService {
       committed: committed.sort(sort),
       net: net.sort(sort),
       compareLabel: resolved.label,
-      compareRef: resolved.ref,
+      compareRef,
     };
   }
 

@@ -1946,6 +1946,10 @@ suite("Compare To picker", () => {
       await command;
     };
     const expectComparison = async (ref: string): Promise<void> => {
+      const commit = execFileSync("git", ["rev-parse", `${ref}^{commit}`], {
+        cwd: root,
+        encoding: "utf8",
+      }).trim();
       const deadline = Date.now() + 5_000;
       let snapshot: InspectSnapshot;
       let repository: InspectSnapshot["repositories"][number] | undefined;
@@ -1954,14 +1958,14 @@ suite("Compare To picker", () => {
           "paireto.test.inspect",
         )) as InspectSnapshot;
         repository = snapshot.repositories.find((candidate) => candidate.repoRoot === repoRoot);
-        if (snapshot.compareTo.ref === ref && repository?.compareRef === ref) {
+        if (snapshot.compareTo.ref === ref && repository?.compareRef === commit) {
           break;
         }
         await wait(25);
       } while (Date.now() <= deadline);
       assert.deepStrictEqual(snapshot.compareTo, { kind: "ref", ref });
       assert.ok(repository, "the refreshed Changes model must include the fixture repository");
-      assert.strictEqual(repository.compareRef, ref);
+      assert.strictEqual(repository.compareRef, commit);
       assert.ok(
         repository.committedPaths.includes(fileName),
         `${fileName} must be a committed change against ${ref}`,
