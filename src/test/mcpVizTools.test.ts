@@ -7,6 +7,7 @@ import type * as net from "node:net";
 import { NO_WINDOW_MESSAGE } from "../plugins/core/mcp/reviewTool.js";
 import { createMcpServer } from "../plugins/core/mcp/runtime.js";
 import {
+  MUTATION_TIMEOUT_MS,
   runMutationTool,
   VIZ_GENERATE_TOOL,
   VIZ_PRESENT_TOOL,
@@ -142,6 +143,28 @@ suite("MCP viz tools", () => {
         [request?.harness, request?.cwd, request?.args],
         ["claudecode", "/w/api", args],
       );
+    } finally {
+      await server.dispose();
+    }
+  });
+
+  test("generate waits for a window that takes longer than the mutation timeout", async function () {
+    this.timeout(MUTATION_TIMEOUT_MS + 5_000);
+    const answer = answering(true, "Wrote /w/.paireto/viz/x.viz.json");
+    const server = await startServer((line, sock) => {
+      const { t } = JSON.parse(line) as { t: string };
+      setTimeout(() => answer(line, sock), t === "hello" ? 0 : MUTATION_TIMEOUT_MS + 500);
+    });
+    try {
+      const result = await runMutationTool(
+        VIZ_GENERATE_TOOL,
+        { target: server.target, cwd: "/w" },
+        "claudecode",
+        { name: "x", base: "changes" },
+      );
+      assert.deepStrictEqual(result, {
+        content: [{ type: "text", text: "Wrote /w/.paireto/viz/x.viz.json" }],
+      });
     } finally {
       await server.dispose();
     }
