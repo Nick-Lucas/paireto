@@ -7,7 +7,8 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 
 import { StateKeys } from "../config.js";
-import type { ChangesMode, CompareTo, FileLayout, FileScope } from "../types.js";
+import { NO_FILE_FILTER } from "../review/fileFilter.js";
+import type { ChangesMode, CompareTo, FileFilter, FileLayout, FileScope } from "../types.js";
 import type { ReviewThread } from "../review/reviewTypes.js";
 
 const DEFAULT_COMPARE_TO: CompareTo = { kind: "head" };
@@ -46,6 +47,14 @@ export class ReviewStore {
 
   async setFileScope(value: FileScope): Promise<void> {
     await this.memento.update(StateKeys.fileScope, value);
+  }
+
+  getFileFilter(): FileFilter {
+    return this.memento.get<FileFilter>(StateKeys.fileFilter, NO_FILE_FILTER);
+  }
+
+  async setFileFilter(value: FileFilter): Promise<void> {
+    await this.memento.update(StateKeys.fileFilter, value);
   }
 
   getRecentRefs(): string[] {
