@@ -129,6 +129,8 @@ Use the **View Modes** button to pick one of three views or toggle between a tre
 - **Delta** shows each file once, with its net change against Compare To. You can stage and unstage files without them moving around.
 - **Review** shows the same rows with a checkbox. Tick a file when you've read it. This is useful when you review changes that are already committed.
 
+The **View Modes** button also sets **Files to Include** and **Files to Exclude**. These filters work in all three views and use the same patterns as the Search panel, for example `*.test.*, *.spec.*, .next, dist/`. **Stage All**, **Unstage All** and **Discard All** act only on the files that the filter shows.
+
 ## Switch repo or worktree
 
 Hit **`Cmd+Shift+K`** to view all your worktrees and their agent state. You can switch to another open window or replace your current window with a different worktree.

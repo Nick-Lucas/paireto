@@ -45,6 +45,12 @@ import {
   type UnchangedFile,
 } from "../review/delta.js";
 import type { SeenFiles } from "../review/SeenFiles.js";
+import {
+  describeFileFilter,
+  fileFilterActive,
+  fileFilterMatcher,
+  visibleRepository,
+} from "../review/fileFilter.js";
 import { repoKey } from "../protocol/paths.js";
 import { describeCompareTo } from "../protocol/guidedReview.js";
 import { buildFileTree, filesInEntry, sortByDirectory, type TreeEntry } from "./fileTree.js";
@@ -276,6 +282,16 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
     );
   }
 
+  private state(): ReviewState {
+    const state = this.review.getState();
+    return {
+      ...state,
+      repositories: state.repositories.map((repository) =>
+        visibleRepository(repository, state.fileFilter),
+      ),
+    };
+  }
+
   private async revealActiveFile(): Promise<void> {
     const active = this.review.activeFile();
     if (!active) {
@@ -290,7 +306,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
   }
 
   private rowForActive(active: ActiveFile): Node | undefined {
-    const state = this.review.getState();
+    const state = this.state();
     if (state.guided) {
       const row =
         state.guided.repoRoot === active.repoRoot
@@ -323,7 +339,8 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
 
   private activePaths(repoRoot: string): string[] {
     const active = this.review.activeFile();
-    return active?.repoRoot === repoRoot ? [active.path] : [];
+    const visible = fileFilterMatcher(this.review.getState().fileFilter);
+    return active?.repoRoot === repoRoot && visible(active.path) ? [active.path] : [];
   }
 
   private extraActivePath(repository: RepositoryReviewState): string | undefined {
@@ -338,7 +355,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
   }
 
   private listedUnchangedFiles(repository: RepositoryReviewState): string[] {
-    return this.review.getState().fileScope === "all" ? (repository.files ?? []) : [];
+    return this.state().fileScope === "all" ? (repository.files ?? []) : [];
   }
 
   private holdsOnlyActiveFile(node: Extract<Node, { kind: "deltaFolder" }>): boolean {
@@ -397,8 +414,8 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
     if (!this.view) {
       return;
     }
-    const changed = this.review
-      .getState()
+    const changed = this.state()
+
       .repositories.reduce(
         (total, repo) => total + changedFileCount(repo.changes.staged, repo.changes.unstaged),
         0,
@@ -433,7 +450,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
   }
 
   private allDeltaFiles(): DeltaFile[] {
-    return this.review.getState().repositories.flatMap((repository) => this.deltaFor(repository));
+    return this.state().repositories.flatMap((repository) => this.deltaFor(repository));
   }
 
   private deltaFor(repository: RepositoryReviewState): DeltaFile[] {
@@ -453,7 +470,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
   private syncSelection(target: { repoRoot: string; group: FileGroup; path: string }): void {
     // A review plan replaces the Changed Files list, so there is no `file` row to reveal — and
     // revealing one would drag the selection off the changeset row the user just clicked.
-    const state = this.review.getState();
+    const state = this.state();
     if (state.guided) {
       return;
     }
@@ -471,8 +488,8 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
     group: FileGroup;
     path: string;
   }): RepoChangedFile | undefined {
-    return this.review
-      .getState()
+    return this.state()
+
       .repositories.find((repo) => repo.repoRoot === t.repoRoot)
       ?.changes[t.group].find((file) => file.path === t.path);
   }
@@ -506,8 +523,8 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
       case "changeset":
         return { kind: "section", id: "changesets", label: "Review Plan" };
       case "changesetFile": {
-        const changeset = this.review
-          .getState()
+        const changeset = this.state()
+
           .guided?.changesets.find((c) => c.id === node.row.changesetId);
         return changeset
           ? { kind: "changeset", repoRoot: node.repoRoot, changeset }
@@ -516,7 +533,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
       case "repository":
         return { kind: "section", id: "files", label: "Changed Files" };
       case "group":
-        if (this.review.getState().repositories.length > 1) {
+        if (this.state().repositories.length > 1) {
           const repository = this.repository(node.repoRoot);
           return repository
             ? { kind: "repository", repository }
@@ -568,7 +585,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
     group: FileGroup,
     matches: (e: TreeEntry) => boolean,
   ): Node {
-    const { layout } = this.review.getState();
+    const { layout } = this.state();
     const changes = this.repository(repoRoot)?.changes ?? emptyChanges();
     const groupHeader = groupNode(repoRoot, group, GROUP_LABELS[group], changes[group]);
     if (layout === "flat") {
@@ -580,13 +597,13 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
 
   private filesTop(repoRoot: string): Node {
     const repository = this.repository(repoRoot);
-    return this.review.getState().repositories.length > 1 && repository
+    return this.state().repositories.length > 1 && repository
       ? { kind: "repository", repository }
       : { kind: "section", id: "files", label: "Changed Files" };
   }
 
   private deltaParent(repoRoot: string, matches: (e: TreeEntry<DeltaRow>) => boolean): Node {
-    const state = this.review.getState();
+    const state = this.state();
     const repository = this.repository(repoRoot);
     const top = this.filesTop(repoRoot);
     if (state.layout === "flat" || !repository) {
@@ -604,7 +621,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
         const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.Expanded);
         item.id = `section:${node.id}`;
         item.contextValue = node.id === "files" ? this.filesSectionContext() : `section:${node.id}`;
-        if (node.id === "files" && this.review.getState().mode === "review") {
+        if (node.id === "files" && this.state().mode === "review") {
           item.checkboxState = this.checkboxFor(this.allDeltaFiles());
         }
         item.description = node.description;
@@ -630,7 +647,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
         item.iconPath = vscode.ThemeIcon.Folder;
         item.description = repositoryBranchLabel(node.repository.branch);
         item.tooltip = node.repository.repoRoot;
-        const { mode } = this.review.getState();
+        const { mode } = this.state();
         const files = mode === "staging" ? [] : this.deltaFor(node.repository);
         item.contextValue = deltaContainerContext("repository", mode, files);
         if (mode === "review") {
@@ -639,7 +656,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
         return item;
       }
       case "deltaFolder": {
-        const { mode } = this.review.getState();
+        const { mode } = this.state();
         const files = filesInEntry(node.entry).filter(isDeltaFile);
         const checkbox = mode === "review" && files.length ? this.checkboxFor(files) : undefined;
         const collapsed = folderCollapse(files, checkbox, this.holdsOnlyActiveFile(node));
@@ -662,7 +679,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
       case "deltaFile":
         return deltaFileItem(
           node.delta,
-          this.review.getState().mode,
+          this.state().mode,
           this.seen.isSeen(node.delta),
           this.extensionUri,
         );
@@ -764,7 +781,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
     // While a review plan is open it REPLACES the raw file list: the plan covers every change (the
     // trailing "Other changes" group catches anything it did not name), so showing both would list
     // the same files twice and leave the reviewer unsure which one to work from.
-    const guided = this.review.getState().guided;
+    const guided = this.state().guided;
     if (guided) {
       out.push({
         kind: "section",
@@ -782,6 +799,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
         id: "files",
         label: "Changed Files",
         description: this.filesDescription(),
+        tooltip: describeFileFilter(this.review.getState().fileFilter),
       });
     }
 
@@ -810,7 +828,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
           : [placeholder("No agents connected")];
       }
       case "changesets": {
-        const guided = this.review.getState().guided;
+        const guided = this.state().guided;
         if (!guided) {
           return [];
         }
@@ -821,13 +839,11 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
         }));
       }
       case "files": {
-        const repositories = this.review.getState().repositories;
+        const repositories = this.state().repositories;
         if (repositories.length > 1) {
           return repositories.map((repository) => ({ kind: "repository", repository }));
         }
-        return repositories[0]
-          ? this.repositoryChildren(repositories[0])
-          : [placeholder("No changes")];
+        return repositories[0] ? this.repositoryChildren(repositories[0]) : [this.noChanges()];
       }
       case "plan": {
         const comments = this.plan.getComments();
@@ -845,7 +861,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
   }
 
   private filesSectionContext(): string {
-    const { mode } = this.review.getState();
+    const { mode } = this.state();
     const files = mode === "staging" ? [] : this.allDeltaFiles();
     return deltaContainerContext("section:files", mode, files);
   }
@@ -857,14 +873,14 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
   }
 
   private repositoryChildren(repository: RepositoryReviewState): Node[] {
-    const { mode, layout } = this.review.getState();
+    const { mode, layout } = this.state();
     if (mode !== "staging") {
       const rows = this.rowsFor(repository);
       const nodes =
         layout === "flat"
           ? sortByDirectory(rows).map(deltaRowToNode)
           : buildFileTree(rows).map((e) => deltaEntryToNode(e, repository.repoRoot));
-      return rows.some(isDeltaFile) ? nodes : [placeholder("No changes"), ...nodes];
+      return rows.some(isDeltaFile) ? nodes : [this.noChanges(), ...nodes];
     }
     const { changes, repoRoot } = repository;
     const groups: Node[] = [];
@@ -877,11 +893,11 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
     if (changes.unstaged.length) {
       groups.push(groupNode(repoRoot, "unstaged", GROUP_LABELS.unstaged, changes.unstaged));
     }
-    return groups.length ? groups : [placeholder("No changes")];
+    return groups.length ? groups : [this.noChanges()];
   }
 
   private groupChildren(repoRoot: string, group: FileGroup): Node[] {
-    const { layout } = this.review.getState();
+    const { layout } = this.state();
     const changes = this.repository(repoRoot)?.changes ?? emptyChanges();
     const files = changes[group];
     if (layout === "flat") {
@@ -891,15 +907,25 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
   }
 
   private filesDescription(): string | undefined {
-    const state = this.review.getState();
-    const compare = changesDescription(state);
-    if (state.mode !== "review") {
-      return compare;
+    const state = this.state();
+    const parts = [changesDescription(state)];
+    if (state.mode === "review") {
+      const files = this.allDeltaFiles();
+      const seen = files.filter((file) => this.seen.isSeen(file)).length;
+      parts.push(`${seen}/${files.length} seen`);
     }
-    const files = this.allDeltaFiles();
-    const seen = files.filter((file) => this.seen.isSeen(file)).length;
-    const progress = `${seen}/${files.length} seen`;
-    return compare ? `${compare} · ${progress}` : progress;
+    if (fileFilterActive(state.fileFilter)) {
+      parts.push("Filtered");
+    }
+    return parts.filter(Boolean).join(" · ") || undefined;
+  }
+
+  private noChanges(): Node {
+    return placeholder(
+      fileFilterActive(this.review.getState().fileFilter)
+        ? "No changes match the filter"
+        : "No changes",
+    );
   }
 
   private isDeletedFromDisk(file: RepoChangedFile): boolean {
@@ -916,7 +942,7 @@ export class MainTreeProvider implements vscode.TreeDataProvider<Node>, vscode.D
   }
 
   private repository(repoRoot: string): RepositoryReviewState | undefined {
-    return this.review.getState().repositories.find((repo) => repo.repoRoot === repoRoot);
+    return this.state().repositories.find((repo) => repo.repoRoot === repoRoot);
   }
 
   dispose(): void {

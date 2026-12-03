@@ -13,6 +13,7 @@ import {
   type RepoChangedFile,
   type ReviewState,
 } from "../review/ReviewController.js";
+import { NO_FILE_FILTER } from "../review/fileFilter.js";
 import type { FileGroup } from "../types.js";
 import { MainTreeProvider } from "../views/MainTreeProvider.js";
 
@@ -39,6 +40,7 @@ function state(groups: Partial<Record<FileGroup, RepoChangedFile[]>>): ReviewSta
     layout: "flat",
     mode: "staging",
     fileScope: "changed",
+    fileFilter: NO_FILE_FILTER,
     repositories: [
       {
         repoRoot: REPO,

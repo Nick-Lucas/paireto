@@ -21,7 +21,8 @@ import {
   type ViewModeItem,
 } from "../review/ReviewController.js";
 import { SeenFiles } from "../review/SeenFiles.js";
-import type { ChangesMode, FileGroup, FileLayout, FileScope } from "../types.js";
+import { NO_FILE_FILTER } from "../review/fileFilter.js";
+import type { ChangesMode, FileFilter, FileGroup, FileLayout, FileScope } from "../types.js";
 import { buildFileTree } from "../views/fileTree.js";
 import { deltaFileItem, MainTreeProvider, treeDecoration } from "../views/MainTreeProvider.js";
 
@@ -564,12 +565,14 @@ function treeIn(
   repo: RepositoryReviewState,
   layout: FileLayout = "tree",
   fileScope: FileScope = "changed",
+  fileFilter: FileFilter = NO_FILE_FILTER,
 ): TreeUnderTest {
   const state: ReviewState = {
     compareTo: { kind: "head" },
     layout,
     mode,
     fileScope,
+    fileFilter,
     repositories: [repo],
   };
   return Object.assign(Object.create(MainTreeProvider.prototype), {
@@ -594,6 +597,182 @@ function filesSection(tree: TreeUnderTest): { kind: string; description?: string
   assert.ok(section, "the Changed Files section must be listed");
   return section;
 }
+
+suite("File filter — every view mode", () => {
+  const exclude: FileFilter = { include: "", exclude: "*.test.*,dist/" };
+  const repo = repository(
+    [
+      layer("src/a.ts", "unstaged"),
+      layer("src/a.test.ts", "unstaged"),
+      layer("src/b.ts", "staged"),
+      layer("dist/out.js", "staged"),
+      layer("dist/old.js", "committed"),
+    ],
+    [
+      net("src/a.ts"),
+      net("src/a.test.ts"),
+      net("src/b.ts"),
+      net("dist/out.js"),
+      net("dist/old.js"),
+    ],
+    ["README.md", "dist/map.js", "src/a.ts", "src/a.test.ts", "src/b.ts"],
+  );
+  const pathOf = (node: unknown): string => {
+    const row = node as { file?: { path: string }; delta?: { path: string } };
+    return row.file?.path ?? row.delta?.path ?? "";
+  };
+
+  test("Staging mode lists only the matching files in each group", () => {
+    const tree = treeIn(
+      "staging",
+      new SeenFiles(new MemoryMemento()),
+      repo,
+      "flat",
+      "changed",
+      exclude,
+    );
+    const groups = tree.getChildren(filesSection(tree));
+
+    assert.deepStrictEqual(
+      groups.map((group) => [tree.getTreeItem(group).label, tree.getChildren(group).map(pathOf)]),
+      [
+        ["Staged", ["src/b.ts"]],
+        ["Working Tree", ["src/a.ts"]],
+      ],
+    );
+  });
+
+  test("Delta mode lists only the matching files", () => {
+    const tree = treeIn(
+      "delta",
+      new SeenFiles(new MemoryMemento()),
+      repo,
+      "flat",
+      "changed",
+      exclude,
+    );
+
+    assert.deepStrictEqual(tree.getChildren(filesSection(tree)).map(pathOf), [
+      "src/a.ts",
+      "src/b.ts",
+    ]);
+  });
+
+  test("Review mode counts only the matching files as seen progress", () => {
+    const tree = treeIn(
+      "review",
+      new SeenFiles(new MemoryMemento()),
+      repo,
+      "flat",
+      "changed",
+      exclude,
+    );
+
+    assert.deepStrictEqual(tree.getChildren(filesSection(tree)).map(pathOf), [
+      "src/a.ts",
+      "src/b.ts",
+    ]);
+    assert.strictEqual(filesSection(tree).description, "HEAD · 0/2 seen · Filtered");
+  });
+
+  test("All Files hides the unchanged files that do not match", () => {
+    const tree = treeIn("delta", new SeenFiles(new MemoryMemento()), repo, "flat", "all", exclude);
+
+    assert.deepStrictEqual(tree.getChildren(filesSection(tree)).map(pathOf), [
+      "README.md",
+      "src/a.ts",
+      "src/b.ts",
+    ]);
+  });
+
+  test("an include pattern keeps only the files it names", () => {
+    const tree = treeIn("delta", new SeenFiles(new MemoryMemento()), repo, "flat", "changed", {
+      include: "dist",
+      exclude: "",
+    });
+
+    assert.deepStrictEqual(tree.getChildren(filesSection(tree)).map(pathOf), [
+      "dist/old.js",
+      "dist/out.js",
+    ]);
+  });
+
+  test("the section says a filter is on and shows its patterns", () => {
+    const tree = treeIn(
+      "delta",
+      new SeenFiles(new MemoryMemento()),
+      repo,
+      "flat",
+      "changed",
+      exclude,
+    );
+    const section = filesSection(tree);
+
+    assert.strictEqual(section.description, "HEAD · Filtered");
+    assert.strictEqual(tree.getTreeItem(section).tooltip, "Files to exclude: *.test.*,dist/");
+  });
+
+  test("a filter that hides every change says so", () => {
+    const tree = treeIn("staging", new SeenFiles(new MemoryMemento()), repo, "tree", "changed", {
+      include: "*.md",
+      exclude: "",
+    });
+
+    assert.deepStrictEqual(
+      tree.getChildren(filesSection(tree)).map((node) => tree.getTreeItem(node).label),
+      ["No changes match the filter"],
+    );
+  });
+
+  test("Stage All, Unstage All and Discard All act only on the matching files", async () => {
+    const calls: Array<[string, string[]]> = [];
+    const record =
+      (name: string) =>
+      (files: RepoChangedFile[]): Promise<void> => {
+        calls.push([name, files.map((file) => file.path)]);
+        return Promise.resolve();
+      };
+    const controller = Object.assign(Object.create(ReviewController.prototype), {
+      fileFilter: exclude,
+      repositoryStates: new Map([[REPO, repo]]),
+      stageFiles: record("stage"),
+      unstageFiles: record("unstage"),
+      discardFiles: record("discard"),
+    }) as {
+      stageAll(target: BulkTargetArg): Promise<void>;
+      unstageAll(target: BulkTargetArg): Promise<void>;
+      discardAll(target: BulkTargetArg): Promise<void>;
+    };
+    const target = BulkTargetArg.parse({ repoRoot: REPO });
+
+    await controller.stageAll(target);
+    await controller.unstageAll(target);
+    await controller.discardAll(target);
+
+    assert.deepStrictEqual(calls, [
+      ["stage", ["src/a.ts"]],
+      ["unstage", ["src/b.ts"]],
+      ["discard", ["src/a.ts"]],
+    ]);
+  });
+
+  test("the view badge counts only the matching uncommitted files", () => {
+    const tree = treeIn(
+      "delta",
+      new SeenFiles(new MemoryMemento()),
+      repo,
+      "flat",
+      "changed",
+      exclude,
+    );
+    const view = { badge: undefined as vscode.ViewBadge | undefined };
+    Object.assign(tree, { view });
+
+    (tree as unknown as { updateBadge(): void }).updateBadge();
+
+    assert.strictEqual(view.badge?.value, 2);
+  });
+});
 
 suite("Review mode — tree", () => {
   const repo = repository(
@@ -908,6 +1087,7 @@ function revealTreeIn(
     layout: options.layout ?? "tree",
     mode,
     fileScope: options.fileScope ?? "changed",
+    fileFilter: NO_FILE_FILTER,
     repositories: [repo],
     guided: options.guided,
   };
@@ -1230,23 +1410,32 @@ interface ViewModePicker {
   pickViewMode(): void;
 }
 
+interface SavedViewMode {
+  mode?: ChangesMode;
+  layout?: FileLayout;
+  fileScope?: FileScope;
+  fileFilter?: FileFilter;
+}
+
 function controllerWith(
   mode: ChangesMode,
   layout: FileLayout,
   fileScope: FileScope = "changed",
+  fileFilter: FileFilter = NO_FILE_FILTER,
 ): {
   controller: ViewModePicker;
-  saved: { mode?: ChangesMode; layout?: FileLayout; fileScope?: FileScope };
+  saved: SavedViewMode;
   fired: () => number;
   refreshes: () => number;
 } {
-  const saved: { mode?: ChangesMode; layout?: FileLayout; fileScope?: FileScope } = {};
+  const saved: SavedViewMode = {};
   let fires = 0;
   let refreshes = 0;
   const controller = Object.assign(Object.create(ReviewController.prototype), {
     mode,
     layout,
     fileScope,
+    fileFilter,
     refresh: () => {
       refreshes += 1;
       return Promise.resolve();
@@ -1264,6 +1453,10 @@ function controllerWith(
         saved.layout = value;
         return Promise.resolve();
       },
+      setFileFilter: (value: FileFilter) => {
+        saved.fileFilter = value;
+        return Promise.resolve();
+      },
     },
     changeEmitter: { fire: () => (fires += 1) },
   }) as ViewModePicker;
@@ -1274,6 +1467,8 @@ interface OpenedPicker {
   pick: vscode.QuickPick<ViewModeItem>;
   activeOnOpen: string[];
   hidden: () => boolean;
+  latest: () => vscode.QuickPick<ViewModeItem>;
+  inputBoxes: vscode.InputBox[];
 }
 
 async function withPicker(
@@ -1281,7 +1476,10 @@ async function withPicker(
   run: (opened: OpenedPicker) => Promise<void>,
 ): Promise<void> {
   const original = vscode.window.createQuickPick;
+  const originalInputBox = vscode.window.createInputBox;
   let opened: OpenedPicker | undefined;
+  let latest: vscode.QuickPick<ViewModeItem> | undefined;
+  const inputBoxes: vscode.InputBox[] = [];
   vscode.window.createQuickPick = (<T extends vscode.QuickPickItem>() => {
     const pick = original<ViewModeItem>();
     let hidden = false;
@@ -1289,21 +1487,30 @@ async function withPicker(
     const show = pick.show.bind(pick);
     pick.show = () => {
       show();
-      opened = {
+      latest = pick;
+      opened ??= {
         pick,
         activeOnOpen: pick.activeItems.map((item) => item.label),
         hidden: () => hidden,
+        latest: () => latest ?? pick,
+        inputBoxes,
       };
     };
     return pick as unknown as vscode.QuickPick<T>;
   }) as typeof vscode.window.createQuickPick;
+  vscode.window.createInputBox = () => {
+    const box = originalInputBox();
+    inputBoxes.push(box);
+    return box;
+  };
   try {
     controller.pickViewMode();
     assert.ok(opened, "the View Modes picker must open");
     await run(opened);
   } finally {
     vscode.window.createQuickPick = original;
-    opened?.pick.hide();
+    vscode.window.createInputBox = originalInputBox;
+    latest?.hide();
   }
 }
 
@@ -1317,6 +1524,10 @@ async function until(probe: () => boolean, what: string): Promise<void> {
 
 const labels = (items: readonly ViewModeItem[]): string[] => items.map((item) => item.label);
 
+async function settledFor(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function settled(pick: vscode.QuickPick<ViewModeItem>): Promise<void> {
   let changedAt = Date.now();
   const sub = pick.onDidChangeActive(() => (changedAt = Date.now()));
@@ -1327,7 +1538,7 @@ async function settled(pick: vscode.QuickPick<ViewModeItem>): Promise<void> {
   }
 }
 
-async function accept(pick: vscode.QuickPick<ViewModeItem>, name: string): Promise<void> {
+async function highlight(pick: vscode.QuickPick<ViewModeItem>, name: string): Promise<void> {
   const reached = (): boolean => pick.activeItems[0]?.label.endsWith(` ${name}`) ?? false;
   await settled(pick);
   for (let step = 0; step < pick.items.length && !reached(); step++) {
@@ -1335,6 +1546,10 @@ async function accept(pick: vscode.QuickPick<ViewModeItem>, name: string): Promi
     await settled(pick);
   }
   assert.ok(reached(), `the picker must reach ${name}`);
+}
+
+async function accept(pick: vscode.QuickPick<ViewModeItem>, name: string): Promise<void> {
+  await highlight(pick, name);
   await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
   await until(
     () => labels(pick.items).includes(`$(check) ${name}`),
@@ -1347,7 +1562,14 @@ suite("View Modes control", function () {
 
   test("one picker offers the view, the layout and the file scope, with the current ones ticked", () => {
     assert.deepStrictEqual(
-      labels(viewModeItems({ mode: "delta", layout: "flat", fileScope: "all" })),
+      labels(
+        viewModeItems({
+          mode: "delta",
+          layout: "flat",
+          fileScope: "all",
+          fileFilter: NO_FILE_FILTER,
+        }),
+      ),
       [
         "View",
         "$(blank) Staging",
@@ -1359,13 +1581,23 @@ suite("View Modes control", function () {
         "Files",
         "$(blank) Changed Only",
         "$(check) All Files",
+        "Filter",
+        "$(blank) Files to Include",
+        "$(blank) Files to Exclude",
       ],
     );
   });
 
   test("Staging mode offers no file scope", () => {
     assert.deepStrictEqual(
-      labels(viewModeItems({ mode: "staging", layout: "tree", fileScope: "all" })),
+      labels(
+        viewModeItems({
+          mode: "staging",
+          layout: "tree",
+          fileScope: "all",
+          fileFilter: NO_FILE_FILTER,
+        }),
+      ),
       [
         "View",
         "$(check) Staging",
@@ -1374,6 +1606,9 @@ suite("View Modes control", function () {
         "Layout",
         "$(check) Tree",
         "$(blank) Flat",
+        "Filter",
+        "$(blank) Files to Include",
+        "$(blank) Files to Exclude",
       ],
     );
   });
@@ -1438,7 +1673,92 @@ suite("View Modes control", function () {
         "Files",
         "$(check) Changed Only",
         "$(blank) All Files",
+        "Filter",
+        "$(blank) Files to Include",
+        "$(blank) Files to Exclude",
       ]);
+    });
+  });
+
+  test("an active filter is ticked, shows its patterns, and offers Clear Filter", () => {
+    const items = viewModeItems({
+      mode: "staging",
+      layout: "tree",
+      fileScope: "changed",
+      fileFilter: { include: "", exclude: "*.test.*,dist/" },
+    });
+
+    assert.deepStrictEqual(
+      items.slice(-4).map((item) => [item.label, item.description]),
+      [
+        ["Filter", undefined],
+        ["$(blank) Files to Include", undefined],
+        ["$(check) Files to Exclude", "*.test.*,dist/"],
+        ["$(close) Clear Filter", undefined],
+      ],
+    );
+  });
+
+  test("Files to Exclude takes patterns in an input box, applies them, and returns to the picker", async () => {
+    const { controller, saved, fired } = controllerWith("delta", "tree");
+
+    await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
+      await highlight(pick, "Files to Exclude");
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(() => inputBoxes.length === 1, "an input box must open for the patterns");
+      const [box] = inputBoxes;
+      assert.strictEqual(box.title, "Files to Exclude");
+      await settledFor(250);
+      box.value = "*.test.*,dist/";
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(() => latest() !== pick, "the View Modes picker must open again");
+
+      assert.deepStrictEqual(saved.fileFilter, { include: "", exclude: "*.test.*,dist/" });
+      assert.ok(fired() >= 1);
+      await until(
+        () => labels(latest().activeItems).includes("$(check) Files to Exclude"),
+        "the picker must return on the edited row",
+      );
+    });
+  });
+
+  test("dismissing the pattern input keeps the filter as it was", async () => {
+    const before: FileFilter = { include: "src/**", exclude: "" };
+    const { controller } = controllerWith("delta", "tree", "changed", before);
+
+    await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
+      await highlight(pick, "Files to Include");
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(() => inputBoxes.length === 1, "an input box must open for the patterns");
+      assert.strictEqual(inputBoxes[0].value, "src/**");
+      await settledFor(250);
+      inputBoxes[0].value = "lib/**";
+      await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+      await until(() => latest() !== pick, "the View Modes picker must open again");
+
+      assert.deepStrictEqual(
+        (controller as unknown as { fileFilter: FileFilter }).fileFilter,
+        before,
+      );
+    });
+  });
+
+  test("Clear Filter removes both pattern lists", async () => {
+    const { controller, saved } = controllerWith("review", "tree", "changed", {
+      include: "src/**",
+      exclude: "*.test.*",
+    });
+
+    await withPicker(controller, async ({ pick }) => {
+      await highlight(pick, "Clear Filter");
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(() => saved.fileFilter !== undefined, "Clear Filter must save");
+
+      assert.deepStrictEqual(saved.fileFilter, NO_FILE_FILTER);
+      await until(
+        () => !labels(pick.items).some((label) => label.endsWith("Clear Filter")),
+        "Clear Filter must leave the picker once no filter is on",
+      );
     });
   });
 
