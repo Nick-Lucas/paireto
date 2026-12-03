@@ -359,6 +359,16 @@ suite("guided review — feedback rows", () => {
     assert.strictEqual(item.label, "a.ts:4");
     assert.ok(String(item.description).includes("src"));
   });
+
+  test("a resolved comment shows a tick", () => {
+    const item = reviewCommentItem(comment({ resolvedAt: "2026-08-12T20:05:00.000Z" }));
+    assert.strictEqual((item.iconPath as vscode.ThemeIcon).id, "pass-filled");
+  });
+
+  test("an open comment shows its kind, not a tick", () => {
+    const item = reviewCommentItem(comment({}));
+    assert.notStrictEqual((item.iconPath as vscode.ThemeIcon).id, "pass-filled");
+  });
 });
 
 suite("guided review — normalizePath", () => {
