@@ -7,6 +7,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 
 import { DiffService } from "../git/DiffService.js";
+import { NO_FILE_FILTER } from "../review/fileFilter.js";
 import type { RepositoryReviewState, ReviewState } from "../review/ReviewController.js";
 import { generateViz } from "../viz/generate/generate.js";
 import { VscodeGenerateSource } from "../viz/generate/vscodeSource.js";
@@ -91,6 +92,7 @@ suite("Viz generate — VizFile from VS Code symbols", function () {
       layout: "tree",
       mode: "delta",
       fileScope: "changed",
+      fileFilter: NO_FILE_FILTER,
       repositories: [repository],
     };
     const source = new VscodeGenerateSource({
@@ -143,6 +145,7 @@ suite("Viz generate — VizFile from VS Code symbols", function () {
         layout: "tree",
         mode: "delta",
         fileScope: "changed",
+        fileFilter: NO_FILE_FILTER,
         repositories: [],
       }),
       compareToFor: () => ({ kind: "head" }),

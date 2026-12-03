@@ -33,7 +33,15 @@ import { log } from "../log.js";
 import type { ReviewStore } from "../storage/ReviewStore.js";
 import type { Harness } from "../protocol/types.js";
 import { currentFeedbackRef, type FeedbackRef } from "../git/gitCli.js";
-import type { ChangesMode, CompareTo, FileGroup, FileLayout, FileScope } from "../types.js";
+import type {
+  ChangesMode,
+  CompareTo,
+  FileFilter,
+  FileGroup,
+  FileLayout,
+  FileScope,
+} from "../types.js";
+import { fileFilterActive, NO_FILE_FILTER, visibleRepository } from "./fileFilter.js";
 import { getAutoRevealSetting } from "../util/editorSettings.js";
 import { ReviewContentProvider } from "./ReviewContentProvider.js";
 import { ReviewPath } from "./ReviewPath.js";
@@ -147,6 +155,7 @@ export interface ReviewState {
   layout: FileLayout;
   mode: ChangesMode;
   fileScope: FileScope;
+  fileFilter: FileFilter;
   repositories: RepositoryReviewState[];
   /** The agent's changeset plan resolved against the live changes, while a guided review is open. */
   guided?: GuidedReviewState;
@@ -216,6 +225,7 @@ export class ReviewController implements vscode.Disposable {
   private layout: FileLayout;
   private mode: ChangesMode;
   private fileScope: FileScope;
+  private fileFilter: FileFilter;
   private readonly repositoryStates = new Map<string, RepositoryReviewState>();
   /** The last ref a scan really read for each root. A scan that failed says nothing about a branch,
    *  so the remembered answer stands until another scan succeeds. */
@@ -281,6 +291,7 @@ export class ReviewController implements vscode.Disposable {
     this.layout = store.getLayout();
     this.mode = store.getMode();
     this.fileScope = store.getFileScope();
+    this.fileFilter = store.getFileFilter();
     this.turns = new TurnReviewState(() => this.roots.gitRoots.map((root) => root.repoRoot));
     // Commenting is always available on the Changes diffs — on the review-scheme side of a locked
     // diff AND on the editable working-tree (file:) side of an editable one, so it works regardless
@@ -841,6 +852,7 @@ export class ReviewController implements vscode.Disposable {
       layout: this.layout,
       mode: this.mode,
       fileScope: this.fileScope,
+      fileFilter: this.fileFilter,
       repositories,
       guided: this.guidedPlan && this.buildGuided(this.guidedPlan, repositories),
     };
@@ -1112,7 +1124,12 @@ export class ReviewController implements vscode.Disposable {
 
   private pickViewMode(): void {
     openViewModePicker(
-      () => ({ mode: this.mode, layout: this.layout, fileScope: this.fileScope }),
+      () => ({
+        mode: this.mode,
+        layout: this.layout,
+        fileScope: this.fileScope,
+        fileFilter: this.fileFilter,
+      }),
       (choice) => this.applyViewMode(choice),
     );
   }
@@ -1135,6 +1152,10 @@ export class ReviewController implements vscode.Disposable {
       case "fileScope":
         this.fileScope = choice.fileScope;
         await this.store.setFileScope(this.fileScope);
+        break;
+      case "fileFilter":
+        this.fileFilter = choice.fileFilter;
+        await this.store.setFileFilter(this.fileFilter);
         break;
     }
     if (this.listsAllFiles() && !listedAllFiles) {
@@ -1299,7 +1320,7 @@ export class ReviewController implements vscode.Disposable {
     }
     const repo = await this.repositoryOrPick(target.repoRoot);
     if (repo) {
-      await this.stageFiles(repo.changes.unstaged);
+      await this.stageFiles(visibleRepository(repo, this.fileFilter).changes.unstaged);
     }
   }
 
@@ -1311,14 +1332,14 @@ export class ReviewController implements vscode.Disposable {
     }
     const repo = await this.repositoryOrPick(target.repoRoot);
     if (repo) {
-      await this.unstageFiles(repo.changes.staged);
+      await this.unstageFiles(visibleRepository(repo, this.fileFilter).changes.staged);
     }
   }
 
   private async discardAll(target: BulkTargetArg): Promise<void> {
     const repo = await this.repositoryOrPick(target.repoRoot);
     if (repo) {
-      await this.discardFiles(repo.changes.unstaged);
+      await this.discardFiles(visibleRepository(repo, this.fileFilter).changes.unstaged);
     }
   }
 
@@ -2773,15 +2794,21 @@ export function selectCommentFile(
 export type ViewModeChoice =
   | { kind: "mode"; mode: ChangesMode }
   | { kind: "layout"; layout: FileLayout }
-  | { kind: "fileScope"; fileScope: FileScope };
+  | { kind: "fileScope"; fileScope: FileScope }
+  | { kind: "fileFilter"; fileFilter: FileFilter };
+
+type FilterField = keyof FileFilter;
+
+type ViewModeAction = ViewModeChoice | { kind: "editFilter"; field: FilterField };
 
 export interface ViewModeSettings {
   mode: ChangesMode;
   layout: FileLayout;
   fileScope: FileScope;
+  fileFilter: FileFilter;
 }
 
-export type ViewModeItem = vscode.QuickPickItem & { choice?: ViewModeChoice };
+export type ViewModeItem = vscode.QuickPickItem & { choice?: ViewModeAction };
 
 const MODE_OPTIONS: { mode: ChangesMode; label: string; detail: string }[] = [
   {
@@ -2819,7 +2846,27 @@ const FILE_SCOPE_OPTIONS: { fileScope: FileScope; label: string; detail: string 
   },
 ];
 
-export function viewModeItems({ mode, layout, fileScope }: ViewModeSettings): ViewModeItem[] {
+const FILTER_OPTIONS: Record<FilterField, { label: string; detail: string; example: string }> = {
+  include: {
+    label: "Files to Include",
+    detail: "Show only files that match these patterns",
+    example: "e.g. src/**, *.ts",
+  },
+  exclude: {
+    label: "Files to Exclude",
+    detail: "Hide files that match these patterns",
+    example: "e.g. *.test.*, *.spec.*, .next, dist/",
+  },
+};
+
+const FILTER_FIELDS: FilterField[] = ["include", "exclude"];
+
+export function viewModeItems({
+  mode,
+  layout,
+  fileScope,
+  fileFilter,
+}: ViewModeSettings): ViewModeItem[] {
   const mark = (current: boolean): string => (current ? "$(check)" : "$(blank)");
   const scopeItems: ViewModeItem[] =
     mode === "staging"
@@ -2832,6 +2879,15 @@ export function viewModeItems({ mode, layout, fileScope }: ViewModeSettings): Vi
             choice: { kind: "fileScope", fileScope: option.fileScope },
           })),
         ];
+  const clearItems: ViewModeItem[] = fileFilterActive(fileFilter)
+    ? [
+        {
+          label: "$(close) Clear Filter",
+          detail: "Show every file again",
+          choice: { kind: "fileFilter", fileFilter: NO_FILE_FILTER },
+        },
+      ]
+    : [];
   return [
     { label: "View", kind: vscode.QuickPickItemKind.Separator },
     ...MODE_OPTIONS.map((option): ViewModeItem => ({
@@ -2846,10 +2902,21 @@ export function viewModeItems({ mode, layout, fileScope }: ViewModeSettings): Vi
       choice: { kind: "layout", layout: option.layout },
     })),
     ...scopeItems,
+    { label: "Filter", kind: vscode.QuickPickItemKind.Separator },
+    ...FILTER_FIELDS.map((field): ViewModeItem => {
+      const patterns = fileFilter[field].trim();
+      return {
+        label: `${mark(patterns !== "")} ${FILTER_OPTIONS[field].label}`,
+        description: patterns || undefined,
+        detail: FILTER_OPTIONS[field].detail,
+        choice: { kind: "editFilter", field },
+      };
+    }),
+    ...clearItems,
   ];
 }
 
-function choiceValue(choice: ViewModeChoice): string {
+function choiceValue(choice: ViewModeAction): string {
   switch (choice.kind) {
     case "mode":
       return choice.mode;
@@ -2857,31 +2924,43 @@ function choiceValue(choice: ViewModeChoice): string {
       return choice.layout;
     case "fileScope":
       return choice.fileScope;
+    case "fileFilter":
+      return `${choice.fileFilter.include}\0${choice.fileFilter.exclude}`;
+    case "editFilter":
+      return choice.field;
   }
 }
 
-function sameChoice(a: ViewModeChoice | undefined, b: ViewModeChoice): boolean {
+function sameChoice(a: ViewModeAction | undefined, b: ViewModeAction): boolean {
   return a?.kind === b.kind && choiceValue(a) === choiceValue(b);
 }
 
 export function openViewModePicker(
   current: () => ViewModeSettings,
   apply: (choice: ViewModeChoice) => Promise<void>,
+  focus?: ViewModeAction,
 ): vscode.QuickPick<ViewModeItem> {
   const pick = vscode.window.createQuickPick<ViewModeItem>();
   pick.title = "View Modes";
   pick.keepScrollPosition = true;
-  const render = (active?: ViewModeChoice): void => {
+  const render = (active?: ViewModeAction): void => {
     const settings = current();
     const items = viewModeItems(settings);
-    const focus = active ?? { kind: "mode", mode: settings.mode };
+    const wanted = items.filter((item) => active && sameChoice(item.choice, active));
     pick.items = items;
-    pick.activeItems = items.filter((item) => sameChoice(item.choice, focus));
+    pick.activeItems = wanted.length
+      ? wanted
+      : items.filter((item) => sameChoice(item.choice, { kind: "mode", mode: settings.mode }));
   };
-  render();
+  render(focus);
   pick.onDidAccept(async () => {
     const choice = pick.selectedItems[0]?.choice;
     if (!choice) {
+      return;
+    }
+    if (choice.kind === "editFilter") {
+      await editFilterPatterns(choice.field, current, apply);
+      openViewModePicker(current, apply, choice);
       return;
     }
     await apply(choice);
@@ -2890,6 +2969,41 @@ export function openViewModePicker(
   pick.onDidHide(() => pick.dispose());
   pick.show();
   return pick;
+}
+
+function editFilterPatterns(
+  field: FilterField,
+  current: () => ViewModeSettings,
+  apply: (choice: ViewModeChoice) => Promise<void>,
+): Promise<void> {
+  const option = FILTER_OPTIONS[field];
+  const before = current().fileFilter;
+  const withPatterns = (patterns: string): ViewModeChoice => ({
+    kind: "fileFilter",
+    fileFilter: { ...before, [field]: patterns },
+  });
+  const box = vscode.window.createInputBox();
+  box.title = option.label;
+  box.prompt = `${option.detail}. Separate patterns with commas.`;
+  box.placeholder = option.example;
+  box.value = before[field];
+  let accepted = false;
+  return new Promise((resolve) => {
+    box.onDidChangeValue((value) => void apply(withPatterns(value)));
+    box.onDidAccept(async () => {
+      accepted = true;
+      await apply(withPatterns(box.value));
+      box.hide();
+    });
+    box.onDidHide(async () => {
+      box.dispose();
+      if (!accepted) {
+        await apply({ kind: "fileFilter", fileFilter: before });
+      }
+      resolve();
+    });
+    box.show();
+  });
 }
 
 export function sharedCompareToHolds(rootCount: number, compareTo: CompareTo): boolean {
