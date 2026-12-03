@@ -1374,7 +1374,9 @@ export function reviewCommentItem(c: ReviewThread): vscode.TreeItem {
     hasReplies ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
   );
   item.description = `${commentScope(c)} · ${feedback.body}`;
-  item.iconPath = kindThemeIcon(feedback.commentKind);
+  item.iconPath = c.resolvedAt
+    ? new vscode.ThemeIcon("pass-filled")
+    : kindThemeIcon(feedback.commentKind);
   item.tooltip = new vscode.MarkdownString(
     `**${kindLabel(feedback.commentKind)}** · ${where}\n\n> ${feedback.quote}\n\n${feedback.body}`,
   );
