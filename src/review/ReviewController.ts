@@ -1582,7 +1582,7 @@ export class ReviewController implements vscode.Disposable {
       viewColumn?: vscode.ViewColumn;
       preserveFocus?: boolean;
       /** Explicit tab-local base. Omitted when opening from the tree, which uses the row's default. */
-      baseComparison?: { ref: ContentRef; label: string };
+      baseComparison?: { ref: ContentRef; label: string; path?: string };
       /** Preserve an edited tree location that is not on disk yet because the file is dirty. */
       trackedGroup?: FileGroup;
       /** Internal: a caller that has just refreshed can avoid repeating the git scan. */
@@ -1676,7 +1676,7 @@ export class ReviewController implements vscode.Disposable {
     const baseUri = ReviewPath.create({
       reviewId: this.reviewId,
       side: "base",
-      relPath: file.oldPath ?? file.path,
+      relPath: show?.baseComparison?.path ?? file.oldPath ?? file.path,
       ref: baseRef,
       repoRoot,
     }).toUri();
@@ -2316,7 +2316,11 @@ export class ReviewController implements vscode.Disposable {
     const changes = this.changesFor(file.repoRoot);
     return this.openDiff(file, {
       baseComparison: changes
-        ? plannedBaseComparison(this.diff.fileSides(file, changes.compareRef), changes)
+        ? plannedBaseComparison(
+            this.diff.fileSides(file, changes.compareRef),
+            changes,
+            file.oldPath,
+          )
         : undefined,
     });
   }
@@ -2331,7 +2335,11 @@ export class ReviewController implements vscode.Disposable {
       viewColumn,
       preserveFocus: false,
       baseComparison: changes
-        ? plannedBaseComparison(this.diff.fileSides(file, changes.compareRef), changes)
+        ? plannedBaseComparison(
+            this.diff.fileSides(file, changes.compareRef),
+            changes,
+            file.oldPath,
+          )
         : undefined,
       focus: { side: focus.side, line: focus.start },
     });
@@ -2911,13 +2919,15 @@ export function compareToForRepo(
 export function plannedBaseComparison(
   natural: FileSides,
   changes: { compareRef: string | null; compareLabel: string },
-): { ref: ContentRef; label: string } | undefined {
-  if (singlePaneSide(natural) !== null) {
+  oldPath?: string,
+): { ref: ContentRef; label: string; path?: string } | undefined {
+  if (oldPath === undefined && singlePaneSide(natural) !== null) {
     return undefined;
   }
   return {
     ref: { kind: "ref", ref: changes.compareRef ?? "HEAD" },
     label: changes.compareRef ? changes.compareLabel : "HEAD",
+    ...(oldPath === undefined ? {} : { path: oldPath }),
   };
 }
 

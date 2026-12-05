@@ -194,6 +194,24 @@ suite("Optimistic index writes", () => {
       "moved.txt",
     ],
     [
+      "stage the new half of a rename on disk",
+      (r) => {
+        r.write("moved.txt", "one\ntwo\n");
+        r.remove("tracked.txt");
+      },
+      "stage",
+      "moved.txt",
+    ],
+    [
+      "unstage a renamed file rewritten since",
+      (r) => {
+        r.git(["mv", "tracked.txt", "moved.txt"]);
+        r.write("moved.txt", "x\ny\nz\n");
+      },
+      "unstage",
+      "moved.txt",
+    ],
+    [
       "unstage a renamed file edited since",
       (r) => {
         r.git(["mv", "tracked.txt", "moved.txt"]);

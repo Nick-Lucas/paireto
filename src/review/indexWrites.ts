@@ -17,7 +17,6 @@ export function predictIndexWrite(
   const staged = new Map(changes.staged.map((file) => [file.path, file]));
   const unstaged = new Map(changes.unstaged.map((file) => [file.path, file]));
   const netStatus = new Map<string, FileStatus>();
-  const splitRenames = new Map<string, string>();
   for (const path of paths) {
     const s = staged.get(path);
     const u = unstaged.get(path);
@@ -38,7 +37,7 @@ export function predictIndexWrite(
         const { oldPath, ...file } = s;
         unstaged.set(path, { ...(u ?? file), group: "unstaged", status: "U" });
         unstaged.set(oldPath, { ...file, path: oldPath, group: "unstaged", status: "D" });
-        splitRenames.set(path, oldPath);
+        netStatus.set(path, "U");
       } else if (s.status === "A" && u?.status === "D") {
         unstaged.delete(path);
       } else if (s.status === "A") {
@@ -53,20 +52,10 @@ export function predictIndexWrite(
     ...changes,
     staged: sortedByPath([...staged.values()]),
     unstaged: sortedByPath([...unstaged.values()]),
-    net: sortedByPath(
-      changes.net.flatMap((net): NetChange[] => {
-        const oldPath = splitRenames.get(net.path);
-        if (oldPath !== undefined) {
-          const { oldPath: _, ...file } = net;
-          return [
-            { ...file, path: oldPath, status: "D", contentId: "deleted" },
-            { ...file, status: "U" },
-          ];
-        }
-        const status = netStatus.get(net.path);
-        return status ? [{ ...net, status }] : [net];
-      }),
-    ),
+    net: changes.net.map((net): NetChange => {
+      const status = netStatus.get(net.path);
+      return status && (net.status === "A" || net.status === "U") ? { ...net, status } : net;
+    }),
   };
 }
 

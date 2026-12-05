@@ -21,7 +21,7 @@ import {
   type ViewModeItem,
 } from "../review/ReviewController.js";
 import { SeenFiles } from "../review/SeenFiles.js";
-import type { ChangesMode, FileGroup, FileLayout, FileScope } from "../types.js";
+import type { ChangesMode, CompareTo, FileGroup, FileLayout, FileScope } from "../types.js";
 import { buildFileTree } from "../views/fileTree.js";
 import { deltaFileItem, MainTreeProvider, treeDecoration } from "../views/MainTreeProvider.js";
 
@@ -271,6 +271,202 @@ suite("Delta view — merge conflicts", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+suite("Delta view — renames", () => {
+  function rowShapes(rows: DeltaFile[]): object[] {
+    return rows.map((row) => ({
+      path: row.path,
+      oldPath: row.oldPath,
+      status: row.status,
+      layers: row.layers.map((l) => `${l.group}:${l.status}`),
+    }));
+  }
+
+  async function liveRows(root: string, compareTo: CompareTo): Promise<DeltaFile[]> {
+    const changes = await new DiffService().getChanges(root, compareTo);
+    const withRoot = (files: typeof changes.staged): RepoChangedFile[] =>
+      files.map((file) => ({ ...file, repoRoot: root }));
+    return buildDelta(root, {
+      ...changes,
+      staged: withRoot(changes.staged),
+      unstaged: withRoot(changes.unstaged),
+      committed: withRoot(changes.committed),
+    });
+  }
+
+  test("a staged rename is one renamed row when unstaged edits hide the rename from Compare To", async () => {
+    const { root, git, write } = makeRepo();
+    try {
+      write("old.txt", "a\nb\nc\nd\ne\nf\ng\nh\n");
+      git(["add", "."]);
+      git(["commit", "-q", "-m", "old"]);
+      git(["mv", "old.txt", "new.txt"]);
+      write("new.txt", "x\ny\n");
+
+      const rows = await liveRows(root, { kind: "head" });
+
+      assert.deepStrictEqual(rowShapes(rows), [
+        {
+          path: "new.txt",
+          oldPath: "old.txt",
+          status: "R",
+          layers: ["unstaged:M", "staged:R"],
+        },
+      ]);
+      assert.deepStrictEqual(
+        { additions: rows[0].additions, deletions: rows[0].deletions },
+        { additions: 2, deletions: 8 },
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a file added on the branch and then renamed lists only what git diff against Compare To lists", async () => {
+    const { root, git, write } = makeRepo();
+    try {
+      git(["checkout", "-q", "-b", "feature"]);
+      write("old.txt", "a\nb\nc\nd\ne\nf\ng\nh\n");
+      git(["add", "old.txt"]);
+      git(["commit", "-q", "-m", "old"]);
+      git(["mv", "old.txt", "new.txt"]);
+      write("new.txt", "x\ny\n");
+      const main: CompareTo = { kind: "ref", ref: "main" };
+
+      assert.deepStrictEqual(
+        (await liveRows(root, main)).map((row) => [row.status, row.path, row.stage]),
+        [["A", "new.txt", "partial"]],
+      );
+
+      git(["add", "new.txt"]);
+
+      assert.match(git(["diff", "--cached", "--name-status"]), /^D\told\.txt$/m);
+      assert.strictEqual(git(["diff", "main", "--name-status"]), "A\tnew.txt");
+      assert.deepStrictEqual(
+        (await liveRows(root, main)).map((row) => [row.status, row.path, row.stage]),
+        [["A", "new.txt", "staged"]],
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a rename on disk that is not staged is one renamed row", async () => {
+    const { root, git, write } = makeRepo();
+    try {
+      write("old.txt", "a\nb\nc\nd\ne\nf\ng\nh\n");
+      git(["add", "."]);
+      git(["commit", "-q", "-m", "old"]);
+      fs.renameSync(path.join(root, "old.txt"), path.join(root, "new.txt"));
+      write("new.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\n");
+
+      const rows = await liveRows(root, { kind: "head" });
+
+      assert.deepStrictEqual(rowShapes(rows), [
+        {
+          path: "new.txt",
+          oldPath: "old.txt",
+          status: "R",
+          layers: ["unstaged:U", "unstaged:D"],
+        },
+      ]);
+      assert.deepStrictEqual(
+        { additions: rows[0].additions, deletions: rows[0].deletions },
+        { additions: 1, deletions: 0 },
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a committed change to the old path joins the renamed row", () => {
+    const rows = buildDelta(
+      REPO,
+      repository(
+        [
+          layer("old.ts", "committed"),
+          layer("new.ts", "staged", { status: "R", oldPath: "old.ts" }),
+        ],
+        [net("new.ts", { status: "R", oldPath: "old.ts" })],
+      ).changes,
+    );
+
+    assert.deepStrictEqual(rowShapes(rows), [
+      { path: "new.ts", oldPath: "old.ts", status: "R", layers: ["staged:R", "committed:M"] },
+    ]);
+  });
+
+  test("the deleted old path joins the row that Compare To sees as a rename", () => {
+    const rows = buildDelta(
+      REPO,
+      repository(
+        [layer("old.ts", "unstaged", { status: "D" }), layer("new.ts", "staged", { status: "A" })],
+        [net("new.ts", { status: "R", oldPath: "old.ts" })],
+      ).changes,
+    );
+
+    assert.deepStrictEqual(rowShapes(rows), [
+      { path: "new.ts", oldPath: "old.ts", status: "R", layers: ["unstaged:D", "staged:A"] },
+    ]);
+  });
+
+  test("a new file at the old path of a rename keeps its own row", () => {
+    const rows = buildDelta(
+      REPO,
+      repository(
+        [
+          layer("new.ts", "staged", { status: "R", oldPath: "old.ts" }),
+          layer("old.ts", "unstaged", { status: "U" }),
+        ],
+        [net("new.ts", { status: "R", oldPath: "old.ts" }), net("old.ts", { status: "U" })],
+      ).changes,
+    );
+
+    assert.deepStrictEqual(rowShapes(rows), [
+      { path: "new.ts", oldPath: "old.ts", status: "R", layers: ["staged:R"] },
+      { path: "old.ts", oldPath: undefined, status: "U", layers: ["unstaged:U"] },
+    ]);
+  });
+
+  test("a renamed row opens against the old path even when its topmost layer is an edit", () => {
+    const [row] = buildDelta(
+      REPO,
+      repository(
+        [
+          layer("new.ts", "unstaged"),
+          layer("new.ts", "staged", { status: "R", oldPath: "old.ts" }),
+        ],
+        [net("new.ts", { status: "A" }), net("old.ts", { status: "D" })],
+      ).changes,
+    );
+
+    const opened = DeltaArg.parse({ kind: "deltaFile", delta: row });
+
+    assert.deepStrictEqual(
+      { path: opened.path, oldPath: opened.oldPath, group: opened.group },
+      { path: "new.ts", oldPath: "old.ts", group: "unstaged" },
+    );
+  });
+
+  test("a renamed row opens the layer at its own path", () => {
+    const opened = DeltaArg.parse({
+      kind: "deltaFile",
+      delta: {
+        path: "new.ts",
+        oldPath: "old.ts",
+        layers: [
+          layer("old.ts", "unstaged", { status: "D" }),
+          layer("new.ts", "unstaged", { status: "U" }),
+        ],
+      },
+    });
+
+    assert.deepStrictEqual(
+      { path: opened.path, oldPath: opened.oldPath, status: opened.status },
+      { path: "new.ts", oldPath: "old.ts", status: "U" },
+    );
   });
 });
 
