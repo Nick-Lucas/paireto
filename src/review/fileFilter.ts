@@ -3,18 +3,24 @@ import picomatch from "picomatch";
 import type { FileFilter } from "../types.js";
 import type { RepositoryReviewState } from "./ReviewController.js";
 
-export const NO_FILE_FILTER: FileFilter = { include: "", exclude: "" };
+export const NO_FILE_FILTER: FileFilter = { include: "", exclude: "", enabled: false };
 
 export function fileFilterActive(filter: FileFilter): boolean {
-  return splitPatterns(filter.include).length > 0 || splitPatterns(filter.exclude).length > 0;
+  return (
+    filter.enabled &&
+    (splitPatterns(filter.include).length > 0 || splitPatterns(filter.exclude).length > 0)
+  );
 }
 
 export function describeFileFilter(filter: FileFilter): string | undefined {
+  if (!fileFilterActive(filter)) {
+    return undefined;
+  }
   const lines = [
     splitPatterns(filter.include).length ? `Files to include: ${filter.include.trim()}` : "",
     splitPatterns(filter.exclude).length ? `Files to exclude: ${filter.exclude.trim()}` : "",
   ].filter(Boolean);
-  return lines.length ? lines.join("\n") : undefined;
+  return lines.join("\n");
 }
 
 function splitPatterns(text: string): string[] {
@@ -56,10 +62,10 @@ function compile(text: string): ((path: string) => boolean) | undefined {
 let compiled: { key: string; matches: (path: string) => boolean } | undefined;
 
 export function fileFilterMatcher(filter: FileFilter): (path: string) => boolean {
-  const key = `${filter.include}\0${filter.exclude}`;
+  const key = `${filter.enabled}\0${filter.include}\0${filter.exclude}`;
   if (compiled?.key !== key) {
-    const include = compile(filter.include);
-    const exclude = compile(filter.exclude);
+    const include = filter.enabled ? compile(filter.include) : undefined;
+    const exclude = filter.enabled ? compile(filter.exclude) : undefined;
     compiled = {
       key,
       matches: (path) => (include?.(path) ?? true) && !(exclude?.(path) ?? false),
