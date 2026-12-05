@@ -16,18 +16,27 @@ export interface GitResult {
 export type FeedbackRef = { kind: "branch"; value: string } | { kind: "detached"; value: "HEAD" };
 
 /** Run `git -C <repoRoot> <args...>`. Rejects on non-zero exit. */
-export async function git(repoRoot: string, args: string[]): Promise<GitResult> {
+export async function git(
+  repoRoot: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<GitResult> {
   const { stdout, stderr } = await execFileAsync("git", ["-C", repoRoot, ...args], {
     maxBuffer: MAX_BUFFER,
     encoding: "utf8",
+    env: env && { ...process.env, ...env },
   });
   return { stdout, stderr };
 }
 
 /** Like {@link git} but resolves to "" instead of throwing (for best-effort queries). */
-export async function gitSafe(repoRoot: string, args: string[]): Promise<string> {
+export async function gitSafe(
+  repoRoot: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<string> {
   try {
-    const { stdout } = await git(repoRoot, args);
+    const { stdout } = await git(repoRoot, args, env);
     return stdout;
   } catch {
     return "";

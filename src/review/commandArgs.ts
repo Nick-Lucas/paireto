@@ -34,14 +34,15 @@ export type ChangedFileArg = z.infer<typeof ChangedFileArg>;
  *  a Review Plan row wrapping one a level further down. A planned row whose path has no live change
  *  carries no file, and resolves to nothing — correct, there is nothing to act on. */
 const DeltaLayersArg = z.object({
+  path: z.string().optional(),
   oldPath: z.string().optional(),
   layers: z.array(ChangedFileArg).min(1),
 });
 
-const topLayer = (delta: z.infer<typeof DeltaLayersArg>): z.infer<typeof ChangedFileArg> => ({
-  ...delta.layers[0],
-  oldPath: delta.oldPath ?? delta.layers[0].oldPath,
-});
+const topLayer = (delta: z.infer<typeof DeltaLayersArg>): z.infer<typeof ChangedFileArg> => {
+  const top = delta.layers.find((layer) => layer.path === delta.path) ?? delta.layers[0];
+  return { ...top, oldPath: delta.oldPath ?? top.oldPath };
+};
 
 export const DeltaArg = z.union([
   DeltaLayersArg.transform(topLayer),
