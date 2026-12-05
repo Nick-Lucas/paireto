@@ -802,7 +802,7 @@ function filesSection(tree: TreeUnderTest): { kind: string; description?: string
 }
 
 suite("File filter — every view mode", () => {
-  const exclude: FileFilter = { include: "", exclude: "*.test.*,dist/" };
+  const exclude: FileFilter = { include: "", exclude: "*.test.*,dist/", enabled: true };
   const repo = repository(
     [
       layer("src/a.ts", "unstaged"),
@@ -892,6 +892,7 @@ suite("File filter — every view mode", () => {
     const tree = treeIn("delta", new SeenFiles(new MemoryMemento()), repo, "flat", "changed", {
       include: "dist",
       exclude: "",
+      enabled: true,
     });
 
     assert.deepStrictEqual(tree.getChildren(filesSection(tree)).map(pathOf), [
@@ -915,10 +916,29 @@ suite("File filter — every view mode", () => {
     assert.strictEqual(tree.getTreeItem(section).tooltip, "Files to exclude: *.test.*,dist/");
   });
 
+  test("a disabled filter lists every file and does not say Filtered", () => {
+    const tree = treeIn("delta", new SeenFiles(new MemoryMemento()), repo, "flat", "changed", {
+      ...exclude,
+      enabled: false,
+    });
+    const section = filesSection(tree);
+
+    assert.deepStrictEqual(tree.getChildren(section).map(pathOf), [
+      "dist/old.js",
+      "dist/out.js",
+      "src/a.test.ts",
+      "src/a.ts",
+      "src/b.ts",
+    ]);
+    assert.strictEqual(section.description, "HEAD");
+    assert.strictEqual(tree.getTreeItem(section).tooltip, undefined);
+  });
+
   test("a filter that hides every change says so", () => {
     const tree = treeIn("staging", new SeenFiles(new MemoryMemento()), repo, "tree", "changed", {
       include: "*.md",
       exclude: "",
+      enabled: true,
     });
 
     assert.deepStrictEqual(
@@ -1888,7 +1908,7 @@ suite("View Modes control", function () {
       mode: "staging",
       layout: "tree",
       fileScope: "changed",
-      fileFilter: { include: "", exclude: "*.test.*,dist/" },
+      fileFilter: { include: "", exclude: "*.test.*,dist/", enabled: true },
     });
 
     assert.deepStrictEqual(
@@ -1916,7 +1936,11 @@ suite("View Modes control", function () {
       await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
       await until(() => latest() !== pick, "the View Modes picker must open again");
 
-      assert.deepStrictEqual(saved.fileFilter, { include: "", exclude: "*.test.*,dist/" });
+      assert.deepStrictEqual(saved.fileFilter, {
+        include: "",
+        exclude: "*.test.*,dist/",
+        enabled: true,
+      });
       assert.ok(fired() >= 1);
       await until(
         () => labels(latest().activeItems).includes("$(check) Files to Exclude"),
@@ -1926,7 +1950,7 @@ suite("View Modes control", function () {
   });
 
   test("dismissing the pattern input keeps the filter as it was", async () => {
-    const before: FileFilter = { include: "src/**", exclude: "" };
+    const before: FileFilter = { include: "src/**", exclude: "", enabled: true };
     const { controller } = controllerWith("delta", "tree", "changed", before);
 
     await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
@@ -1946,10 +1970,11 @@ suite("View Modes control", function () {
     });
   });
 
-  test("Clear Filter removes both pattern lists", async () => {
+  test("Clear Filter turns the filter off and keeps both pattern lists", async () => {
     const { controller, saved } = controllerWith("review", "tree", "changed", {
       include: "src/**",
       exclude: "*.test.*",
+      enabled: true,
     });
 
     await withPicker(controller, async ({ pick }) => {
@@ -1957,10 +1982,65 @@ suite("View Modes control", function () {
       await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
       await until(() => saved.fileFilter !== undefined, "Clear Filter must save");
 
-      assert.deepStrictEqual(saved.fileFilter, NO_FILE_FILTER);
+      assert.deepStrictEqual(saved.fileFilter, {
+        include: "src/**",
+        exclude: "*.test.*",
+        enabled: false,
+      });
       await until(
         () => !labels(pick.items).some((label) => label.endsWith("Clear Filter")),
         "Clear Filter must leave the picker once no filter is on",
+      );
+      assert.deepStrictEqual(
+        pick.items.slice(-2).map((item) => [item.label, item.description]),
+        [
+          ["$(blank) Files to Include", "src/**"],
+          ["$(blank) Files to Exclude", "*.test.*"],
+        ],
+      );
+    });
+  });
+
+  test("editing a cleared filter starts from its last patterns and turns it back on", async () => {
+    const { controller, saved } = controllerWith("delta", "tree", "changed", {
+      include: "src/**",
+      exclude: "*.test.*",
+      enabled: false,
+    });
+
+    await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
+      await highlight(pick, "Files to Exclude");
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(() => inputBoxes.length === 1, "an input box must open for the patterns");
+      assert.strictEqual(inputBoxes[0].value, "*.test.*");
+      await settledFor(250);
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(() => latest() !== pick, "the View Modes picker must open again");
+
+      assert.deepStrictEqual(saved.fileFilter, {
+        include: "src/**",
+        exclude: "*.test.*",
+        enabled: true,
+      });
+    });
+  });
+
+  test("dismissing the pattern input on a cleared filter leaves it off", async () => {
+    const before: FileFilter = { include: "src/**", exclude: "", enabled: false };
+    const { controller } = controllerWith("delta", "tree", "changed", before);
+
+    await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
+      await highlight(pick, "Files to Include");
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(() => inputBoxes.length === 1, "an input box must open for the patterns");
+      await settledFor(250);
+      inputBoxes[0].value = "lib/**";
+      await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+      await until(() => latest() !== pick, "the View Modes picker must open again");
+
+      assert.deepStrictEqual(
+        (controller as unknown as { fileFilter: FileFilter }).fileFilter,
+        before,
       );
     });
   });
