@@ -17,14 +17,18 @@ const PATHS = [
   "distribution/notes.md",
 ];
 
-function visible(include: string, exclude: string): string[] {
-  const matches = fileFilterMatcher({ include, exclude });
+function visible(include: string, exclude: string, enabled = true): string[] {
+  const matches = fileFilterMatcher({ include, exclude, enabled });
   return PATHS.filter((path) => matches(path));
 }
 
 suite("File filter patterns", () => {
   test("an empty filter shows every file", () => {
     assert.deepStrictEqual(visible("", ""), PATHS);
+  });
+
+  test("a disabled filter shows every file and keeps its patterns", () => {
+    assert.deepStrictEqual(visible("src/**", "*.test.*", false), PATHS);
   });
 
   test("excludes test files, build folders and dot folders the way the Search panel does", () => {

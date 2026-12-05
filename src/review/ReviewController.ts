@@ -41,7 +41,7 @@ import type {
   FileLayout,
   FileScope,
 } from "../types.js";
-import { fileFilterActive, NO_FILE_FILTER, visibleRepository } from "./fileFilter.js";
+import { fileFilterActive, visibleRepository } from "./fileFilter.js";
 import { getAutoRevealSetting } from "../util/editorSettings.js";
 import { ReviewContentProvider } from "./ReviewContentProvider.js";
 import { ReviewPath } from "./ReviewPath.js";
@@ -2789,7 +2789,7 @@ export type ViewModeChoice =
   | { kind: "fileScope"; fileScope: FileScope }
   | { kind: "fileFilter"; fileFilter: FileFilter };
 
-type FilterField = keyof FileFilter;
+type FilterField = "include" | "exclude";
 
 type ViewModeAction = ViewModeChoice | { kind: "editFilter"; field: FilterField };
 
@@ -2876,7 +2876,7 @@ export function viewModeItems({
         {
           label: "$(close) Clear Filter",
           detail: "Show every file again",
-          choice: { kind: "fileFilter", fileFilter: NO_FILE_FILTER },
+          choice: { kind: "fileFilter", fileFilter: { ...fileFilter, enabled: false } },
         },
       ]
     : [];
@@ -2898,7 +2898,7 @@ export function viewModeItems({
     ...FILTER_FIELDS.map((field): ViewModeItem => {
       const patterns = fileFilter[field].trim();
       return {
-        label: `${mark(patterns !== "")} ${FILTER_OPTIONS[field].label}`,
+        label: `${mark(fileFilter.enabled && patterns !== "")} ${FILTER_OPTIONS[field].label}`,
         description: patterns || undefined,
         detail: FILTER_OPTIONS[field].detail,
         choice: { kind: "editFilter", field },
@@ -2917,7 +2917,7 @@ function choiceValue(choice: ViewModeAction): string {
     case "fileScope":
       return choice.fileScope;
     case "fileFilter":
-      return `${choice.fileFilter.include}\0${choice.fileFilter.exclude}`;
+      return `${choice.fileFilter.enabled}\0${choice.fileFilter.include}\0${choice.fileFilter.exclude}`;
     case "editFilter":
       return choice.field;
   }
@@ -2972,7 +2972,7 @@ function editFilterPatterns(
   const before = current().fileFilter;
   const withPatterns = (patterns: string): ViewModeChoice => ({
     kind: "fileFilter",
-    fileFilter: { ...before, [field]: patterns },
+    fileFilter: { ...before, [field]: patterns, enabled: true },
   });
   const box = vscode.window.createInputBox();
   box.title = option.label;

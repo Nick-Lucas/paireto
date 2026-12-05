@@ -17,6 +17,7 @@ export type FileScope = "changed" | "all";
 export interface FileFilter {
   include: string;
   exclude: string;
+  enabled: boolean;
 }
 
 /** Headline agent state derived from Claude hook telemetry; drives the status-bar glyph. */
