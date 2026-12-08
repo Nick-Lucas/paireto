@@ -2,8 +2,9 @@
 // refs per file, plus the git write-ops (stage/unstage/discard). Uses the git CLI for exact behavior;
 // the ReviewContentProvider resolves the returned ContentRefs to actual text.
 
-import { readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 import { currentBranch, git, gitSafe, splitNul } from "./gitCli.js";
 import type { CompareTo, FileGroup, FileLayout } from "../types.js";
@@ -93,7 +94,10 @@ export class DiffService {
   /** Build the grouped Changes model for the given Compare-To point. */
   async getChanges(repoRoot: string, compareTo: CompareTo): Promise<ChangesModel> {
     const resolved = await this.resolveCompareTo(repoRoot, compareTo);
-    const { staged, unstaged, committed, net } = await this.scan(repoRoot, resolved.ref);
+    const compareRef =
+      resolved.ref &&
+      ((await gitSafe(repoRoot, ["merge-base", resolved.ref, "HEAD"])).trim() || resolved.ref);
+    const { staged, unstaged, committed, net } = await this.scan(repoRoot, compareRef);
     const sort = (a: { path: string }, b: { path: string }): number => a.path.localeCompare(b.path);
     return {
       staged: staged.sort(sort),
@@ -101,7 +105,7 @@ export class DiffService {
       committed: committed.sort(sort),
       net: net.sort(sort),
       compareLabel: resolved.label,
-      compareRef: resolved.ref,
+      compareRef,
     };
   }
 
@@ -176,7 +180,7 @@ export class DiffService {
         ? gitSafe(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z"])
         : undefined;
 
-    const [stagedRaw, unstagedRaw, committedAll, netAll] = await Promise.all([
+    const [stagedRaw, unstagedRaw, committedAll, plainNet] = await Promise.all([
       this.listChanges(repoRoot, stagedArgs, "staged"),
       this.listChanges(repoRoot, unstagedArgs, "unstaged"),
       committedArgs
@@ -185,51 +189,74 @@ export class DiffService {
       this.listChanges(repoRoot, netArgs, "unstaged").catch((): ChangedFile[] => []),
     ]);
 
-    const { staged: stagedAll, unstaged: unstagedAll } = collapseConflicts(stagedRaw, unstagedRaw);
-    const scoped = widenAcrossRenames(paths, [
-      ...stagedAll,
-      ...unstagedAll,
-      ...committedAll,
-      ...netAll,
-    ]);
-    const pathspec =
-      scoped === undefined ? [] : ["--", ...[...scoped].map((p) => `:(literal)${p}`)];
-    const counts = await (unscopedCounts ?? lineCounts(pathspec));
-    [stagedRaw, unstagedRaw, committedAll, netAll].forEach((files, index) =>
-      applyCounts(files, counts[index]),
-    );
-    const scope = (files: ChangedFile[]): ChangedFile[] =>
-      scoped === undefined ? files : files.filter((f) => matchesPaths(f, scoped));
-    const staged = scope(stagedAll);
-    const unstaged = scope(unstagedAll);
-
-    const untrackedOut = await (unscopedUntracked ??
-      gitSafe(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", ...pathspec]));
-    for (const p of splitNul(untrackedOut)) {
-      unstaged.push({
-        path: p,
-        status: "U",
-        group: "unstaged",
-        additions: await countLines(repoRoot, p),
-        deletions: 0,
-      });
-    }
-
-    const committed = scope(committedAll);
-    const netFiles = [...scope(netAll), ...unstaged.filter((f) => f.status === "U")];
-    const contentIds = await hashWorkingFiles(
+    return withUntrackedIntent(
       repoRoot,
-      netFiles.filter((f) => f.status !== "D").map((f) => f.path),
+      plainNet.some((f) => f.status === "D"),
+      async (netEnv) => {
+        const netAll = netEnv
+          ? await this.listChanges(repoRoot, netArgs, "unstaged", netEnv).catch(() => plainNet)
+          : plainNet;
+
+        const { staged: stagedAll, unstaged: unstagedAll } = collapseConflicts(
+          stagedRaw,
+          unstagedRaw,
+        );
+        const scoped = widenAcrossRenames(paths, [
+          ...stagedAll,
+          ...unstagedAll,
+          ...committedAll,
+          ...netAll,
+        ]);
+        const pathspec =
+          scoped === undefined ? [] : ["--", ...[...scoped].map((p) => `:(literal)${p}`)];
+        const counts = await (unscopedCounts ?? lineCounts(pathspec));
+        if (netEnv) {
+          counts[3] = await numstat(repoRoot, netArgs, pathspec, netEnv);
+        }
+        [stagedRaw, unstagedRaw, committedAll, netAll].forEach((files, index) =>
+          applyCounts(files, counts[index]),
+        );
+        const scope = (files: ChangedFile[]): ChangedFile[] =>
+          scoped === undefined ? files : files.filter((f) => matchesPaths(f, scoped));
+        const staged = scope(stagedAll);
+        const unstaged = scope(unstagedAll);
+
+        const untrackedOut = await (unscopedUntracked ??
+          gitSafe(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", ...pathspec]));
+        const untracked = new Set(splitNul(untrackedOut));
+        for (const p of untracked) {
+          unstaged.push({
+            path: p,
+            status: "U",
+            group: "unstaged",
+            additions: await countLines(repoRoot, p),
+            deletions: 0,
+          });
+        }
+
+        const committed = scope(committedAll);
+        const listed = new Set(netAll.map((f) => f.path));
+        const netFiles = [
+          ...scope(netAll).map((f): ChangedFile =>
+            f.status === "A" && untracked.has(f.path) ? { ...f, status: "U" } : f,
+          ),
+          ...unstaged.filter((f) => f.status === "U" && !listed.has(f.path)),
+        ];
+        const contentIds = await hashWorkingFiles(
+          repoRoot,
+          netFiles.filter((f) => f.status !== "D").map((f) => f.path),
+        );
+        const net = netFiles.map(({ path, oldPath, status, additions, deletions }): NetChange => ({
+          path,
+          oldPath,
+          status,
+          additions,
+          deletions,
+          contentId: status === "D" ? "deleted" : (contentIds.get(path) ?? ""),
+        }));
+        return { staged, unstaged, committed, net };
+      },
     );
-    const net = netFiles.map(({ path, oldPath, status, additions, deletions }): NetChange => ({
-      path,
-      oldPath,
-      status,
-      additions,
-      deletions,
-      contentId: status === "D" ? "deleted" : (contentIds.get(path) ?? ""),
-    }));
-    return { staged, unstaged, committed, net };
   }
 
   /** Run a name-status diff for one group. Uses {@link git} (throwing) so a transient git failure
@@ -239,8 +266,9 @@ export class DiffService {
     repoRoot: string,
     diffArgs: string[],
     group: FileGroup,
+    env?: NodeJS.ProcessEnv,
   ): Promise<ChangedFile[]> {
-    const nameStatus = await git(repoRoot, [...diffArgs, "--name-status", "-z"]);
+    const nameStatus = await git(repoRoot, [...diffArgs, "--name-status", "-z"], env);
     return parseNameStatus(nameStatus.stdout, group);
   }
 
@@ -563,8 +591,39 @@ export function pickStackBase(
   return undefined;
 }
 
-async function numstat(repoRoot: string, diffArgs: string[], pathspec: string[]): Promise<Counts> {
-  return parseNumstat(await gitSafe(repoRoot, [...diffArgs, "--numstat", "-z", ...pathspec]));
+async function numstat(
+  repoRoot: string,
+  diffArgs: string[],
+  pathspec: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<Counts> {
+  return parseNumstat(await gitSafe(repoRoot, [...diffArgs, "--numstat", "-z", ...pathspec], env));
+}
+
+async function withUntrackedIntent<T>(
+  repoRoot: string,
+  needed: boolean,
+  run: (env: NodeJS.ProcessEnv | undefined) => Promise<T>,
+): Promise<T> {
+  if (!needed) {
+    return run(undefined);
+  }
+  const dir = await mkdtemp(join(tmpdir(), "paireto-index-"));
+  const env = { GIT_INDEX_FILE: join(dir, "index") };
+  try {
+    const index = (await gitSafe(repoRoot, ["rev-parse", "--git-path", "index"])).trim();
+    const copied = await copyFile(resolve(repoRoot, index), env.GIT_INDEX_FILE).then(
+      () => index !== "",
+      () => false,
+    );
+    if (!copied) {
+      return await run(undefined);
+    }
+    await gitSafe(repoRoot, ["add", "--intent-to-add", "--", "."], env);
+    return await run(env);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 function applyCounts(files: ChangedFile[], counts: Counts): void {

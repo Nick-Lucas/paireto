@@ -27,6 +27,7 @@ import {
   type ScopedChanges,
 } from "../git/DiffService.js";
 import type { WorkspaceRootCatalog } from "../git/WorkspaceRootCatalog.js";
+import { gitUriFilePath } from "../git/gitUri.js";
 import { TurnReviewState } from "./TurnReviewState.js";
 import { log } from "../log.js";
 import type { ReviewStore } from "../storage/ReviewStore.js";
@@ -77,13 +78,7 @@ import { serialiseRejectedReviewFeedback } from "./reviewFeedback.js";
 import { deleteFiles, newFile, rename } from "./fileOperations.js";
 import { dirtyTargetDocs, saveFailureMessage } from "./stageSaves.js";
 import { pickCompareTo, pickFileCompareTo, pickMultiCompareTo } from "./reviewSelectors.js";
-import {
-  diagramThread,
-  editDiagramThread,
-  placeDiagramThread,
-  readDiagramThread,
-  relinkDiagramThread,
-} from "./diagramComments.js";
+import { diagramThread, editDiagramThread, readDiagramThread } from "./diagramComments.js";
 import { getOpeningComment, type DiagramAnchor, type ReviewThread } from "./reviewTypes.js";
 import {
   appendFeedbackReply,
@@ -295,11 +290,7 @@ export class ReviewController implements vscode.Disposable {
       "Paireto: Add Comment",
       Schemes.review,
       { prompt: "Add a review comment", placeHolder: "Leave a comment for Claude" },
-      (doc) =>
-        doc.uri.scheme === Schemes.review ||
-        (doc.uri.scheme === Schemes.changeset &&
-          ![undefined, PLAN_DOC_ID].includes(changesetIdFromDocUri(doc.uri))) ||
-        (doc.uri.scheme === "file" && this.isChangedFileDoc(doc.uri)),
+      (doc) => this.isCommentable(doc),
     );
 
     const reg = vscode.commands.registerCommand;
@@ -1591,7 +1582,7 @@ export class ReviewController implements vscode.Disposable {
       viewColumn?: vscode.ViewColumn;
       preserveFocus?: boolean;
       /** Explicit tab-local base. Omitted when opening from the tree, which uses the row's default. */
-      baseComparison?: { ref: ContentRef; label: string };
+      baseComparison?: { ref: ContentRef; label: string; path?: string };
       /** Preserve an edited tree location that is not on disk yet because the file is dirty. */
       trackedGroup?: FileGroup;
       /** Internal: a caller that has just refreshed can avoid repeating the git scan. */
@@ -1685,7 +1676,7 @@ export class ReviewController implements vscode.Disposable {
     const baseUri = ReviewPath.create({
       reviewId: this.reviewId,
       side: "base",
-      relPath: file.oldPath ?? file.path,
+      relPath: show?.baseComparison?.path ?? file.oldPath ?? file.path,
       ref: baseRef,
       repoRoot,
     }).toUri();
@@ -1809,6 +1800,21 @@ export class ReviewController implements vscode.Disposable {
   private isEditable(file: RepoChangedFile): boolean {
     const changes = this.changesFor(file.repoRoot);
     return changes ? isFileEditable(file, changes) : false;
+  }
+
+  private isCommentable(doc: Pick<vscode.TextDocument, "uri">): boolean {
+    const { uri } = doc;
+    if (uri.scheme === Schemes.review) {
+      return true;
+    }
+    if (uri.scheme === Schemes.changeset) {
+      return ![undefined, PLAN_DOC_ID].includes(changesetIdFromDocUri(uri));
+    }
+    if (uri.scheme === "file") {
+      return this.isChangedFileDoc(uri);
+    }
+    const graphPath = gitUriFilePath(uri);
+    return graphPath !== undefined && this.roots.gitRootForPath(graphPath) !== undefined;
   }
 
   /** True if a `file:` doc is one of the repo's changed files (so its diff is commentable). */
@@ -1983,18 +1989,10 @@ export class ReviewController implements vscode.Disposable {
     return id;
   }
 
-  diagramAnchorOf(id: string): DiagramAnchor | undefined {
-    return this.getComments().find((item) => item.id === id)?.diagram;
-  }
-
-  relinkDiagramComment(id: string, anchor: DiagramAnchor): boolean {
-    return !!this.feedback?.amendThread(id, (thread) => relinkDiagramThread(thread, anchor));
-  }
-
-  editDiagramComment(id: string, kind: CommentKind, body: string, anchor: DiagramAnchor): boolean {
+  editDiagramComment(id: string, kind: CommentKind, body: string): boolean {
     const at = new Date().toISOString();
     return !!this.feedback?.amendThread(id, (thread) =>
-      editDiagramThread(thread, { kind, body, anchor, at }),
+      editDiagramThread(thread, { kind, body, at }),
     );
   }
 
@@ -2013,10 +2011,6 @@ export class ReviewController implements vscode.Disposable {
   readDiagramComment(id: string): boolean {
     const at = new Date().toISOString();
     return !!this.feedback?.amendThread(id, (thread) => readDiagramThread(thread, at));
-  }
-
-  moveDiagramComment(id: string, place: NonNullable<DiagramAnchor["place"]>): boolean {
-    return !!this.feedback?.amendThread(id, (thread) => placeDiagramThread(thread, place));
   }
 
   resolveComment(id: string): void {
@@ -2079,15 +2073,16 @@ export class ReviewController implements vscode.Disposable {
       }
       return { repoRoot, side, relPath };
     }
-    const root = uri.scheme === "file" ? this.roots.gitRootForPath(uri.fsPath) : undefined;
-    if (root) {
-      return {
-        repoRoot: root.repoRoot,
-        side: "modified",
-        relPath: repoRelativePath(root.repoRoot, uri.fsPath),
-      };
+    const filePath = uri.scheme === "file" ? uri.fsPath : gitUriFilePath(uri);
+    const root = filePath === undefined ? undefined : this.roots.gitRootForPath(filePath);
+    if (filePath === undefined || !root) {
+      return undefined;
     }
-    return undefined;
+    return {
+      repoRoot: root.repoRoot,
+      side: isDiffOriginal(uri) ? "base" : "modified",
+      relPath: repoRelativePath(root.repoRoot, filePath),
+    };
   }
 
   /** Resolve the exact open-tab state that produced a comment, especially for partially staged files. */
@@ -2321,7 +2316,11 @@ export class ReviewController implements vscode.Disposable {
     const changes = this.changesFor(file.repoRoot);
     return this.openDiff(file, {
       baseComparison: changes
-        ? plannedBaseComparison(this.diff.fileSides(file, changes.compareRef), changes)
+        ? plannedBaseComparison(
+            this.diff.fileSides(file, changes.compareRef),
+            changes,
+            file.oldPath,
+          )
         : undefined,
     });
   }
@@ -2336,7 +2335,11 @@ export class ReviewController implements vscode.Disposable {
       viewColumn,
       preserveFocus: false,
       baseComparison: changes
-        ? plannedBaseComparison(this.diff.fileSides(file, changes.compareRef), changes)
+        ? plannedBaseComparison(
+            this.diff.fileSides(file, changes.compareRef),
+            changes,
+            file.oldPath,
+          )
         : undefined,
       focus: { side: focus.side, line: focus.start },
     });
@@ -2916,13 +2919,15 @@ export function compareToForRepo(
 export function plannedBaseComparison(
   natural: FileSides,
   changes: { compareRef: string | null; compareLabel: string },
-): { ref: ContentRef; label: string } | undefined {
-  if (singlePaneSide(natural) !== null) {
+  oldPath?: string,
+): { ref: ContentRef; label: string; path?: string } | undefined {
+  if (oldPath === undefined && singlePaneSide(natural) !== null) {
     return undefined;
   }
   return {
     ref: { kind: "ref", ref: changes.compareRef ?? "HEAD" },
     label: changes.compareRef ? changes.compareLabel : "HEAD",
+    ...(oldPath === undefined ? {} : { path: oldPath }),
   };
 }
 
@@ -3190,4 +3195,14 @@ async function visibleEditorFor(
       }
     });
   });
+}
+
+function isDiffOriginal(uri: vscode.Uri): boolean {
+  const key = uri.toString();
+  return vscode.window.tabGroups.all.some((group) =>
+    group.tabs.some(
+      (tab) =>
+        tab.input instanceof vscode.TabInputTextDiff && tab.input.original.toString() === key,
+    ),
+  );
 }

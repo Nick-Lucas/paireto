@@ -33,6 +33,7 @@ export interface MutationTool {
   readonly description: string;
   readonly args: z.ZodObject | undefined;
   readonly pi: PiToolText;
+  readonly timeoutMs: number | undefined;
   request(args: Record<string, unknown>, origin: MutationOrigin): MutationBody;
 }
 
@@ -45,6 +46,7 @@ interface MutationToolSpec<S extends z.ZodObject | undefined> {
   readonly description: string;
   readonly args: S;
   readonly pi: PiToolText;
+  readonly timeoutMs: number | undefined;
   request(args: ArgsOf<S>, origin: MutationOrigin): MutationBody;
 }
 
@@ -73,6 +75,7 @@ export const FEEDBACK_REPLY_TOOL = mutationTool({
         "asks for instead.",
     ],
   },
+  timeoutMs: MUTATION_TIMEOUT_MS,
   request: (args, origin) => ({
     t: "feedback.reply.request",
     repoRoot: origin.repoRoot,
@@ -101,6 +104,7 @@ export const VIZ_GENERATE_TOOL = mutationTool({
         "paireto_viz_present.",
     ],
   },
+  timeoutMs: undefined,
   request: (args, origin) => ({
     t: "viz.generate.request",
     cwd: origin.cwd,
@@ -126,6 +130,7 @@ export const VIZ_PRESENT_TOOL = mutationTool({
         "and call it again. Never delete elements to pass.",
     ],
   },
+  timeoutMs: MUTATION_TIMEOUT_MS,
   request: (args, origin) => ({
     t: "viz.present.request",
     cwd: origin.cwd,
@@ -148,7 +153,7 @@ export async function runMutationTool(
   harness: Harness,
   args: Record<string, unknown>,
   noTargetMessage = NO_WINDOW_MESSAGE,
-  timeoutMs = MUTATION_TIMEOUT_MS,
+  timeoutMs = tool.timeoutMs,
 ): Promise<ToolResult> {
   if (!target) {
     return textResult(noTargetMessage, true);

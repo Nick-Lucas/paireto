@@ -427,6 +427,64 @@ suite("review controller feedback", () => {
     assert.strictEqual(mintId.mock.callCount(), 0, "a refused comment burns no id");
   });
 
+  const graphUri = (filePath: string, extra: Record<string, string> = {}): vscode.Uri =>
+    vscode.Uri.from({
+      scheme: "git",
+      path: filePath,
+      query: JSON.stringify({ path: filePath, ref: "4d2c1f0", ...extra }),
+    });
+
+  const graphRoots = {
+    gitRoots: [],
+    gitRootForPath: (fsPath: string) =>
+      fsPath.startsWith(`${REPO}/`)
+        ? { repoRoot: REPO, displayName: "repo", workspaceIndex: 0 }
+        : undefined,
+  };
+
+  test("a file opened from the Source Control Graph is commentable", () => {
+    const c = build({ roots: graphRoots }) as Controller & {
+      isCommentable(doc: { uri: vscode.Uri }): boolean;
+    };
+
+    assert.strictEqual(c.isCommentable({ uri: graphUri(path.join(REPO, "src/a.ts")) }), true);
+    assert.strictEqual(
+      c.isCommentable({ uri: graphUri("/elsewhere/src/a.ts") }),
+      false,
+      "a file outside every repository has nowhere to send feedback",
+    );
+    assert.strictEqual(
+      c.isCommentable({
+        uri: graphUri(path.join(REPO, "lib"), { submoduleOf: REPO }),
+      }),
+      false,
+      "a submodule's summary diff is not a file",
+    );
+  });
+
+  test("a comment on a Source Control Graph file is saved against its repository path", async () => {
+    const { c } = await withFeedback({ refresh: async () => {}, roots: graphRoots });
+    const uri = graphUri(path.join(REPO, "src/a.ts"));
+    const lines = ["first", "const answer = 42;", "last"];
+    mock.method(vscode.workspace, "openTextDocument", async () => ({
+      lineCount: lines.length,
+      lineAt: (line: number) => ({ text: lines[line] }),
+    }));
+    const reply = {
+      thread: { uri, range: new vscode.Range(1, 0, 1, 0), comments: [], dispose() {} },
+      text: "Why was this changed?",
+    } as unknown as vscode.CommentReply;
+
+    assert.strictEqual(await c.addComment(reply, "question"), true);
+
+    const [saved] = c.getComments();
+    assert.strictEqual(saved.repoRoot, REPO);
+    assert.strictEqual(saved.filePath, "src/a.ts");
+    assert.strictEqual(saved.line, 1);
+    assert.strictEqual(saved.anchor.lineText, "const answer = 42;");
+    assert.strictEqual(c.feedbackUri(saved).toString(), uri.toString());
+  });
+
   test("a context change is reported once, and not while a review is active", async () => {
     const emitter = new vscode.EventEmitter<FeedbackContext>();
     const seen: FeedbackContext[] = [];
