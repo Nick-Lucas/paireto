@@ -846,7 +846,7 @@ suite("guided review — plan overview document", () => {
   });
 });
 
-suite("guided review — gate panel policy", () => {
+suite("guided review — gate terminal focus", () => {
   const makeEntry = (id: string, kind: GateKind): GateEntry => ({
     id,
     sessionId: id,
@@ -857,19 +857,14 @@ suite("guided review — gate panel policy", () => {
     background: () => {},
   });
 
-  test("a guided review hides the terminal like every other gate", async () => {
+  test("a guided review leaves the terminal open and focuses it when sent back", async () => {
     const panel: string[] = [];
-    const coordinator = new GateCoordinator(
-      async () => {
-        panel.push("hide");
-      },
-      async () => {
-        panel.push("show");
-      },
-    );
+    const coordinator = new GateCoordinator(async () => {
+      panel.push("focus");
+    });
     await coordinator.register(makeEntry("g", "guided"));
-    assert.deepStrictEqual(panel, ["hide"]);
+    assert.deepStrictEqual(panel, []);
     await coordinator.unregister("g");
-    assert.deepStrictEqual(panel, ["hide", "show"]);
+    assert.deepStrictEqual(panel, ["focus"]);
   });
 });

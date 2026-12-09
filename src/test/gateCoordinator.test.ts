@@ -38,10 +38,7 @@ suite("GateCoordinator answers", () => {
   let coordinator: GateCoordinator;
 
   setup(() => {
-    coordinator = new GateCoordinator(
-      () => undefined,
-      () => undefined,
-    );
+    coordinator = new GateCoordinator(() => undefined);
   });
 
   teardown(() => {
