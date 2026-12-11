@@ -15,7 +15,6 @@ import * as zlib from "node:zlib";
 import { extractJsonRpc } from "../e2e/mockserver/mcpClient.js";
 import { RECORDED_FEEDBACK_ID } from "../review/feedbackId.js";
 import {
-  isSuccessfulRecording,
   localBootstrapFor,
   nativeMockServerDockerArgs,
   normalizingProxyPlan,
@@ -23,6 +22,7 @@ import {
   recordsRequest,
   stripVolatileRequestMatchers,
   unwrapExpectations,
+  withoutRetriedFailures,
 } from "../e2e/mockserver/MockServerController.js";
 import { isFixtureRequest } from "../e2e/mockserver/fixtureRoutes.js";
 import {
@@ -450,12 +450,42 @@ suite("provider-replay: fixture normalization", () => {
     );
   });
 
-  test("keeps successful captures and drops transient provider failures", () => {
-    assert.strictEqual(isSuccessfulRecording({ httpResponse: { statusCode: 200 } }), true);
-    assert.strictEqual(isSuccessfulRecording({ httpResponse: { statusCode: 302 } }), true);
-    assert.strictEqual(isSuccessfulRecording({ httpResponse: { statusCode: 405 } }), false);
-    assert.strictEqual(isSuccessfulRecording({ httpResponse: { statusCode: 503 } }), false);
-    assert.strictEqual(isSuccessfulRecording({}), false);
+  const exchange = (body: string, statusCode: number) => ({
+    httpRequest: { method: "POST", path: "/backend-api/codex/responses", body },
+    httpResponse: { statusCode },
+  });
+
+  test("drops a failed attempt whose identical request a retry answered", () => {
+    const answered = exchange("turn", 200);
+    assert.deepStrictEqual(withoutRetriedFailures([exchange("turn", 503), answered]), [answered]);
+  });
+
+  test("keeps a failure no retry answered, so replay returns what the harness saw", () => {
+    const title = exchange("title", 400);
+    const turn = exchange("turn", 200);
+    assert.deepStrictEqual(withoutRetriedFailures([title, turn]), [title, turn]);
+  });
+
+  test("keeps every successful or redirected capture", () => {
+    const list = [exchange("a", 200), exchange("b", 302)];
+    assert.deepStrictEqual(withoutRetriedFailures(list), list);
+  });
+
+  test("a failed /responses answer keeps the content type it was recorded with", () => {
+    const [failed] = normalizeCapturedResponses(
+      [
+        {
+          httpRequest: { method: "POST", path: "/backend-api/codex/responses" },
+          httpResponse: {
+            statusCode: 400,
+            headers: { "content-type": ["application/json"] },
+            body: '{"detail":"Bad Request"}',
+          },
+        },
+      ],
+      "opencode",
+    );
+    assert.deepStrictEqual(failed.httpResponse?.headers, { "Content-Type": ["application/json"] });
   });
 
   test("reduces each request matcher to method/path/body, dropping volatile headers", () => {
@@ -1527,6 +1557,33 @@ suite("provider-replay: Kiro wall-clock date", () => {
   test("the surrounding prompt is left intact", () => {
     assert.ok(
       normalizeKiroBody(prompt("August 15, 2026", "Saturday")).includes("Use this carefully"),
+    );
+  });
+});
+
+suite("provider-replay: Kiro session id", () => {
+  const prompt = (sessionId: string): string =>
+    JSON.stringify({
+      input: [
+        {
+          role: "user",
+          content: `## Session\n\nClient: Kiro CLI\nSession ID: ${sessionId}\n\nUse this carefully.`,
+        },
+      ],
+    });
+
+  test("a replay with a new session still matches the recording", () => {
+    assert.strictEqual(
+      normalizeKiroBody(prompt("sess_898da9b8-9591-414d-85df-26cf59f59ee0")),
+      normalizeKiroBody(prompt("sess_beff1c70-2a32-45e0-9336-31e930094c95")),
+    );
+  });
+
+  test("the surrounding prompt is left intact", () => {
+    assert.ok(
+      normalizeKiroBody(prompt("sess_898da9b8-9591-414d-85df-26cf59f59ee0")).includes(
+        "Use this carefully",
+      ),
     );
   });
 });

@@ -410,12 +410,17 @@ export function scrubCapturedResponses(list: FixtureExpectation[]): FixtureExpec
   return list;
 }
 
-/** A provider retry may leave failed attempts in MockServer's captured expectations. Replaying those
- *  makes a transient recording failure part of the deterministic contract even when the identical
- *  request later succeeded. Persist only successful/redirect responses. */
-export function isSuccessfulRecording(expectation: FixtureExpectation): boolean {
+function isSuccessfulRecording(expectation: FixtureExpectation): boolean {
   const status = expectation.httpResponse?.statusCode;
   return typeof status === "number" && status >= 200 && status < 400;
+}
+
+export function withoutRetriedFailures(list: FixtureExpectation[]): FixtureExpectation[] {
+  const requestKey = (expectation: FixtureExpectation) => JSON.stringify(expectation.httpRequest);
+  const answered = new Set(list.filter(isSuccessfulRecording).map(requestKey));
+  return list.filter(
+    (expectation) => isSuccessfulRecording(expectation) || !answered.has(requestKey(expectation)),
+  );
 }
 
 /**
@@ -469,7 +474,9 @@ export function normalizeCapturedResponses(
       ([key]) => key.toLowerCase() === "content-type",
     )?.[1];
     const contentType =
-      driver !== "claudecode" && (expectation.httpRequest?.path ?? "").endsWith("/responses")
+      driver !== "claudecode" &&
+      isSuccessfulRecording(expectation) &&
+      (expectation.httpRequest?.path ?? "").endsWith("/responses")
         ? ["text/event-stream; charset=utf-8"]
         : recordedContentType;
     response.headers = {};
@@ -561,14 +568,13 @@ function writeNormalizedFixture(
 ): number {
   const essential = unwrapExpectations(JSON.parse(retrievedJson)).filter((expectation) => {
     const requestPath = expectation.httpRequest?.path;
-    return (
-      requestPath !== undefined &&
-      recordsRequest(driver, expectation.httpRequest ?? {}) &&
-      isSuccessfulRecording(expectation)
-    );
+    return requestPath !== undefined && recordsRequest(driver, expectation.httpRequest ?? {});
   });
   const list = scrubCapturedResponses(
-    normalizeCapturedResponses(stripVolatileRequestMatchers(essential, driver), driver),
+    normalizeCapturedResponses(
+      withoutRetriedFailures(stripVolatileRequestMatchers(essential, driver)),
+      driver,
+    ),
   );
   const version = harnessVersion(driver);
   if (!version) {
