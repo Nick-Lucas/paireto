@@ -129,7 +129,7 @@ Use the **View Modes** button to pick one of three views or toggle between a tre
 - **Delta** shows each file once, with its net change against Compare To. You can stage and unstage files without them moving around.
 - **Review** shows the same rows with a checkbox. Tick a file when you've read it. This is useful when you review changes that are already committed.
 
-The **View Modes** button also sets **Files to Include** and **Files to Exclude**. These filters work in all three views and use the same patterns as the Search panel, for example `*.test.*, *.spec.*, .next, dist/`. **Stage All**, **Unstage All** and **Discard All** act only on the files that the filter shows. **Clear Filter** turns the filter off but keeps the patterns, so that you can turn it on again when you edit them.
+The **View Modes** button also sets **Files to Include** and **Files to Exclude**. These filters work in all three views and use the same patterns as the Search panel, for example `*.test.*, *.spec.*, .next, dist/`. **Stage All**, **Unstage All** and **Discard All** act only on the files that the filter shows. Each of them lists your five most recent pattern lists. Pick one, or type new patterns. The list updates while you move through the rows. **Clear Filter** turns the filter off but keeps the patterns, so that you can pick them again.
 
 ## Switch repo or worktree
 

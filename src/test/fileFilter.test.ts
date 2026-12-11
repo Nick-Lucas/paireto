@@ -1,6 +1,9 @@
 import * as assert from "node:assert";
 
+import type * as vscode from "vscode";
+
 import { fileFilterMatcher } from "../review/fileFilter.js";
+import { ReviewStore } from "../storage/ReviewStore.js";
 
 const PATHS = [
   "README.md",
@@ -85,5 +88,32 @@ suite("File filter patterns", () => {
       "src/dist.ts",
       "src/lib/src/deep.ts",
     ]);
+  });
+});
+
+class MemoryMemento implements vscode.Memento {
+  private readonly values = new Map<string, unknown>();
+  keys(): readonly string[] {
+    return [...this.values.keys()];
+  }
+  get<T>(key: string, fallback?: T): T {
+    return (this.values.has(key) ? this.values.get(key) : fallback) as T;
+  }
+  update(key: string, value: unknown): Thenable<void> {
+    this.values.set(key, value);
+    return Promise.resolve();
+  }
+}
+
+suite("File filter history", () => {
+  test("keeps the five most recent patterns per list, newest first, without repeats", async () => {
+    const store = new ReviewStore(new MemoryMemento());
+    for (const patterns of ["a", "b", "c", "a", "d", "e", "f"]) {
+      await store.addFileFilterHistory("exclude", patterns);
+    }
+    await store.addFileFilterHistory("include", "src/**");
+
+    assert.deepStrictEqual(store.getFileFilterHistory("exclude"), ["f", "e", "d", "a", "c"]);
+    assert.deepStrictEqual(store.getFileFilterHistory("include"), ["src/**"]);
   });
 });

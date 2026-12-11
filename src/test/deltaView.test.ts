@@ -26,6 +26,7 @@ import type {
   ChangesMode,
   CompareTo,
   FileFilter,
+  FileFilterField,
   FileGroup,
   FileLayout,
   FileScope,
@@ -1645,13 +1646,16 @@ function controllerWith(
   layout: FileLayout,
   fileScope: FileScope = "changed",
   fileFilter: FileFilter = NO_FILE_FILTER,
+  history: Record<FileFilterField, string[]> = { include: [], exclude: [] },
 ): {
   controller: ViewModePicker;
   saved: SavedViewMode;
   fired: () => number;
   refreshes: () => number;
+  remembered: Array<[FileFilterField, string]>;
 } {
   const saved: SavedViewMode = {};
+  const remembered: Array<[FileFilterField, string]> = [];
   let fires = 0;
   let refreshes = 0;
   const controller = Object.assign(Object.create(ReviewController.prototype), {
@@ -1680,10 +1684,15 @@ function controllerWith(
         saved.fileFilter = value;
         return Promise.resolve();
       },
+      getFileFilterHistory: (field: FileFilterField) => history[field],
+      addFileFilterHistory: (field: FileFilterField, patterns: string) => {
+        remembered.push([field, patterns]);
+        return Promise.resolve();
+      },
     },
     changeEmitter: { fire: () => (fires += 1) },
   }) as ViewModePicker;
-  return { controller, saved, fired: () => fires, refreshes: () => refreshes };
+  return { controller, saved, fired: () => fires, refreshes: () => refreshes, remembered };
 }
 
 interface OpenedPicker {
@@ -1691,7 +1700,7 @@ interface OpenedPicker {
   activeOnOpen: string[];
   hidden: () => boolean;
   latest: () => vscode.QuickPick<ViewModeItem>;
-  inputBoxes: vscode.InputBox[];
+  submenus: vscode.QuickPick<vscode.QuickPickItem>[];
 }
 
 async function withPicker(
@@ -1699,40 +1708,47 @@ async function withPicker(
   run: (opened: OpenedPicker) => Promise<void>,
 ): Promise<void> {
   const original = vscode.window.createQuickPick;
-  const originalInputBox = vscode.window.createInputBox;
   let opened: OpenedPicker | undefined;
   let latest: vscode.QuickPick<ViewModeItem> | undefined;
-  const inputBoxes: vscode.InputBox[] = [];
+  const submenus: vscode.QuickPick<vscode.QuickPickItem>[] = [];
+  const closed = new Set<vscode.QuickPick<ViewModeItem>>();
   vscode.window.createQuickPick = (<T extends vscode.QuickPickItem>() => {
     const pick = original<ViewModeItem>();
     let hidden = false;
-    pick.onDidHide(() => (hidden = true));
+    pick.onDidHide(() => {
+      hidden = true;
+      closed.add(pick);
+    });
     const show = pick.show.bind(pick);
     pick.show = () => {
       show();
+      if (pick.title !== "View Modes") {
+        submenus.push(pick);
+        return;
+      }
       latest = pick;
       opened ??= {
         pick,
         activeOnOpen: pick.activeItems.map((item) => item.label),
         hidden: () => hidden,
         latest: () => latest ?? pick,
-        inputBoxes,
+        submenus,
       };
     };
     return pick as unknown as vscode.QuickPick<T>;
   }) as typeof vscode.window.createQuickPick;
-  vscode.window.createInputBox = () => {
-    const box = originalInputBox();
-    inputBoxes.push(box);
-    return box;
-  };
   try {
     controller.pickViewMode();
     assert.ok(opened, "the View Modes picker must open");
     await run(opened);
   } finally {
+    const submenu = submenus.at(-1) as vscode.QuickPick<ViewModeItem> | undefined;
+    if (submenu && !closed.has(submenu)) {
+      const before = latest;
+      submenu.hide();
+      await until(() => latest !== before, "the View Modes picker must open again");
+    }
     vscode.window.createQuickPick = original;
-    vscode.window.createInputBox = originalInputBox;
     latest?.hide();
   }
 }
@@ -1745,13 +1761,26 @@ async function until(probe: () => boolean, what: string): Promise<void> {
   }
 }
 
-const labels = (items: readonly ViewModeItem[]): string[] => items.map((item) => item.label);
+const labels = (items: readonly vscode.QuickPickItem[]): string[] =>
+  items.map((item) => item.label);
 
-async function settledFor(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+const rows = (pick: vscode.QuickPick<vscode.QuickPickItem>): Array<[string, string | undefined]> =>
+  pick.items.map((item) => [item.label, item.description]);
+
+async function openSubmenu(
+  { pick, submenus }: OpenedPicker,
+  name: string,
+): Promise<vscode.QuickPick<vscode.QuickPickItem>> {
+  await highlight(pick, name);
+  await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+  await until(() => submenus.length === 1, `the ${name} submenu must open`);
+  const [submenu] = submenus;
+  assert.strictEqual(submenu.title, name);
+  await settled(submenu);
+  return submenu;
 }
 
-async function settled(pick: vscode.QuickPick<ViewModeItem>): Promise<void> {
+async function settled<T extends vscode.QuickPickItem>(pick: vscode.QuickPick<T>): Promise<void> {
   let changedAt = Date.now();
   const sub = pick.onDidChangeActive(() => (changedAt = Date.now()));
   try {
@@ -1761,7 +1790,10 @@ async function settled(pick: vscode.QuickPick<ViewModeItem>): Promise<void> {
   }
 }
 
-async function highlight(pick: vscode.QuickPick<ViewModeItem>, name: string): Promise<void> {
+async function highlight<T extends vscode.QuickPickItem>(
+  pick: vscode.QuickPick<T>,
+  name: string,
+): Promise<void> {
   const reached = (): boolean => pick.activeItems[0]?.label.endsWith(` ${name}`) ?? false;
   await settled(pick);
   for (let step = 0; step < pick.items.length && !reached(); step++) {
@@ -1922,51 +1954,135 @@ suite("View Modes control", function () {
     );
   });
 
-  test("Files to Exclude takes patterns in an input box, applies them, and returns to the picker", async () => {
-    const { controller, saved, fired } = controllerWith("delta", "tree");
+  test("Files to Exclude lists the recent patterns with the current ones highlighted", async () => {
+    const { controller } = controllerWith(
+      "delta",
+      "tree",
+      "changed",
+      { include: "", exclude: "*.test.*", enabled: false },
+      { include: ["src/**"], exclude: ["dist/", "*.test.*"] },
+    );
 
-    await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
-      await highlight(pick, "Files to Exclude");
+    await withPicker(controller, async (opened) => {
+      const submenu = await openSubmenu(opened, "Files to Exclude");
+
+      assert.deepStrictEqual(rows(submenu), [
+        ["$(history) dist/", undefined],
+        ["$(history) *.test.*", "current"],
+        ["$(circle-slash) No patterns", undefined],
+      ]);
+      assert.deepStrictEqual(labels(submenu.activeItems), ["$(history) *.test.*"]);
+    });
+  });
+
+  test("current patterns that are not in the history are listed first", async () => {
+    const { controller } = controllerWith(
+      "delta",
+      "tree",
+      "changed",
+      { include: "src/**", exclude: "", enabled: true },
+      { include: ["lib/**"], exclude: [] },
+    );
+
+    await withPicker(controller, async (opened) => {
+      const submenu = await openSubmenu(opened, "Files to Include");
+
+      assert.deepStrictEqual(rows(submenu), [
+        ["$(history) src/**", "current"],
+        ["$(history) lib/**", undefined],
+        ["$(circle-slash) No patterns", undefined],
+      ]);
+    });
+  });
+
+  test("picking a recent row applies it, turns the filter on, and remembers it", async () => {
+    const { controller, saved, remembered } = controllerWith(
+      "delta",
+      "tree",
+      "changed",
+      { include: "", exclude: "*.test.*", enabled: false },
+      { include: [], exclude: ["dist/", "*.test.*"] },
+    );
+
+    await withPicker(controller, async (opened) => {
+      const submenu = await openSubmenu(opened, "Files to Exclude");
+      await highlight(submenu, "dist/");
       await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
-      await until(() => inputBoxes.length === 1, "an input box must open for the patterns");
-      const [box] = inputBoxes;
-      assert.strictEqual(box.title, "Files to Exclude");
-      await settledFor(250);
-      box.value = "*.test.*,dist/";
+      await until(() => opened.latest() !== opened.pick, "the View Modes picker must open again");
+
+      assert.deepStrictEqual(saved.fileFilter, { include: "", exclude: "dist/", enabled: true });
+      assert.deepStrictEqual(remembered, [["exclude", "dist/"]]);
+      await until(
+        () => labels(opened.latest().activeItems).includes("$(check) Files to Exclude"),
+        "the picker must return on the edited row",
+      );
+    });
+  });
+
+  test("typed patterns become a new row that Enter applies and remembers", async () => {
+    const { controller, saved, remembered, fired } = controllerWith("delta", "tree");
+
+    await withPicker(controller, async (opened) => {
+      const submenu = await openSubmenu(opened, "Files to Exclude");
+      submenu.value = "*.test.*,dist/";
+      await until(
+        () => labels(submenu.activeItems).includes("$(add) *.test.*,dist/"),
+        "the typed patterns must be the highlighted row",
+      );
       await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
-      await until(() => latest() !== pick, "the View Modes picker must open again");
+      await until(() => opened.latest() !== opened.pick, "the View Modes picker must open again");
 
       assert.deepStrictEqual(saved.fileFilter, {
         include: "",
         exclude: "*.test.*,dist/",
         enabled: true,
       });
+      assert.deepStrictEqual(remembered, [["exclude", "*.test.*,dist/"]]);
       assert.ok(fired() >= 1);
-      await until(
-        () => labels(latest().activeItems).includes("$(check) Files to Exclude"),
-        "the picker must return on the edited row",
-      );
     });
   });
 
-  test("dismissing the pattern input keeps the filter as it was", async () => {
-    const before: FileFilter = { include: "src/**", exclude: "", enabled: true };
-    const { controller } = controllerWith("delta", "tree", "changed", before);
+  test("moving through the rows previews them, and Escape puts the filter back", async () => {
+    const before: FileFilter = { include: "src/**", exclude: "", enabled: false };
+    const { controller, remembered } = controllerWith("delta", "tree", "changed", before, {
+      include: ["lib/**", "src/**"],
+      exclude: [],
+    });
+    const current = (): FileFilter =>
+      (controller as unknown as { fileFilter: FileFilter }).fileFilter;
 
-    await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
-      await highlight(pick, "Files to Include");
-      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
-      await until(() => inputBoxes.length === 1, "an input box must open for the patterns");
-      assert.strictEqual(inputBoxes[0].value, "src/**");
-      await settledFor(250);
-      inputBoxes[0].value = "lib/**";
-      await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
-      await until(() => latest() !== pick, "the View Modes picker must open again");
-
-      assert.deepStrictEqual(
-        (controller as unknown as { fileFilter: FileFilter }).fileFilter,
-        before,
+    await withPicker(controller, async (opened) => {
+      const submenu = await openSubmenu(opened, "Files to Include");
+      await highlight(submenu, "lib/**");
+      await until(
+        () => current().include === "lib/**" && current().enabled,
+        "the highlighted row must be previewed",
       );
+      await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+      await until(() => opened.latest() !== opened.pick, "the View Modes picker must open again");
+
+      assert.deepStrictEqual(current(), before);
+      assert.deepStrictEqual(remembered, []);
+    });
+  });
+
+  test("No patterns empties only that list", async () => {
+    const { controller, saved, remembered } = controllerWith(
+      "delta",
+      "tree",
+      "changed",
+      { include: "src/**", exclude: "*.test.*", enabled: true },
+      { include: ["src/**"], exclude: ["*.test.*"] },
+    );
+
+    await withPicker(controller, async (opened) => {
+      const submenu = await openSubmenu(opened, "Files to Exclude");
+      await highlight(submenu, "No patterns");
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(() => opened.latest() !== opened.pick, "the View Modes picker must open again");
+
+      assert.deepStrictEqual(saved.fileFilter, { include: "src/**", exclude: "", enabled: true });
+      assert.deepStrictEqual(remembered, []);
     });
   });
 
@@ -1997,50 +2113,6 @@ suite("View Modes control", function () {
           ["$(blank) Files to Include", "src/**"],
           ["$(blank) Files to Exclude", "*.test.*"],
         ],
-      );
-    });
-  });
-
-  test("editing a cleared filter starts from its last patterns and turns it back on", async () => {
-    const { controller, saved } = controllerWith("delta", "tree", "changed", {
-      include: "src/**",
-      exclude: "*.test.*",
-      enabled: false,
-    });
-
-    await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
-      await highlight(pick, "Files to Exclude");
-      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
-      await until(() => inputBoxes.length === 1, "an input box must open for the patterns");
-      assert.strictEqual(inputBoxes[0].value, "*.test.*");
-      await settledFor(250);
-      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
-      await until(() => latest() !== pick, "the View Modes picker must open again");
-
-      assert.deepStrictEqual(saved.fileFilter, {
-        include: "src/**",
-        exclude: "*.test.*",
-        enabled: true,
-      });
-    });
-  });
-
-  test("dismissing the pattern input on a cleared filter leaves it off", async () => {
-    const before: FileFilter = { include: "src/**", exclude: "", enabled: false };
-    const { controller } = controllerWith("delta", "tree", "changed", before);
-
-    await withPicker(controller, async ({ pick, latest, inputBoxes }) => {
-      await highlight(pick, "Files to Include");
-      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
-      await until(() => inputBoxes.length === 1, "an input box must open for the patterns");
-      await settledFor(250);
-      inputBoxes[0].value = "lib/**";
-      await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
-      await until(() => latest() !== pick, "the View Modes picker must open again");
-
-      assert.deepStrictEqual(
-        (controller as unknown as { fileFilter: FileFilter }).fileFilter,
-        before,
       );
     });
   });
