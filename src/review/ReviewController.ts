@@ -2818,52 +2818,52 @@ export interface ViewModeSettings {
 
 export type ViewModeItem = vscode.QuickPickItem & { choice?: ViewModeAction };
 
-const MODE_OPTIONS: { mode: ChangesMode; label: string; detail: string }[] = [
+const MODE_OPTIONS: { mode: ChangesMode; label: string; description: string }[] = [
   {
     mode: "staging",
     label: "Staging",
-    detail: "Changes grouped into Committed, Staged and Working Tree",
+    description: "grouped into Committed, Staged and Working Tree",
   },
   {
     mode: "delta",
     label: "Delta",
-    detail: "One row per file against Compare To, with stage and unstage controls",
+    description: "one row per file, with stage and unstage controls",
   },
   {
     mode: "review",
     label: "Review",
-    detail: "One row per file against Compare To, marked off as you review it",
+    description: "one row per file, ticked off as you review it",
   },
 ];
 
-const LAYOUT_OPTIONS: { layout: FileLayout; label: string; detail: string }[] = [
-  { layout: "tree", label: "Tree", detail: "Files nested in their folders" },
-  { layout: "flat", label: "Flat", detail: "Files in one list, with their folder beside the name" },
+const LAYOUT_OPTIONS: { layout: FileLayout; label: string; description: string }[] = [
+  { layout: "tree", label: "Tree", description: "files nested in their folders" },
+  { layout: "flat", label: "Flat", description: "one list, with the folder beside each name" },
 ];
 
-const FILE_SCOPE_OPTIONS: { fileScope: FileScope; label: string; detail: string }[] = [
+const FILE_SCOPE_OPTIONS: { fileScope: FileScope; label: string; description: string }[] = [
   {
     fileScope: "changed",
     label: "Changed Only",
-    detail: "Only the files that differ from Compare To",
+    description: "only files that differ from Compare To",
   },
   {
     fileScope: "all",
     label: "All Files",
-    detail: "The whole file tree, with unchanged files beside the changes",
+    description: "the whole file tree",
   },
 ];
 
-const FILTER_OPTIONS: Record<FileFilterField, { label: string; detail: string; example: string }> =
+const FILTER_OPTIONS: Record<FileFilterField, { label: string; prompt: string; example: string }> =
   {
     include: {
       label: "Files to Include",
-      detail: "Show only files that match these patterns",
+      prompt: "Show only files that match these patterns",
       example: "e.g. src/**, *.ts",
     },
     exclude: {
       label: "Files to Exclude",
-      detail: "Hide files that match these patterns",
+      prompt: "Hide files that match these patterns",
       example: "e.g. *.test.*, *.spec.*, .next, dist/",
     },
   };
@@ -2884,7 +2884,7 @@ export function viewModeItems({
           { label: "Files", kind: vscode.QuickPickItemKind.Separator },
           ...FILE_SCOPE_OPTIONS.map((option): ViewModeItem => ({
             label: `${mark(option.fileScope === fileScope)} ${option.label}`,
-            detail: option.detail,
+            description: option.description,
             choice: { kind: "fileScope", fileScope: option.fileScope },
           })),
         ];
@@ -2892,7 +2892,7 @@ export function viewModeItems({
     ? [
         {
           label: "$(close) Clear Filter",
-          detail: "Show every file again",
+          description: "show every file again",
           choice: { kind: "fileFilter", fileFilter: { ...fileFilter, enabled: false } },
         },
       ]
@@ -2901,23 +2901,22 @@ export function viewModeItems({
     { label: "View", kind: vscode.QuickPickItemKind.Separator },
     ...MODE_OPTIONS.map((option): ViewModeItem => ({
       label: `${mark(option.mode === mode)} ${option.label}`,
-      detail: option.detail,
+      description: option.description,
       choice: { kind: "mode", mode: option.mode },
     })),
     { label: "Layout", kind: vscode.QuickPickItemKind.Separator },
     ...LAYOUT_OPTIONS.map((option): ViewModeItem => ({
       label: `${mark(option.layout === layout)} ${option.label}`,
-      detail: option.detail,
+      description: option.description,
       choice: { kind: "layout", layout: option.layout },
     })),
     ...scopeItems,
     { label: "Filter", kind: vscode.QuickPickItemKind.Separator },
     ...FILTER_FIELDS.map((field): ViewModeItem => {
-      const patterns = fileFilter[field].trim();
+      const patterns = fileFilter.enabled ? fileFilter[field].trim() : "";
       return {
-        label: `${mark(fileFilter.enabled && patterns !== "")} ${FILTER_OPTIONS[field].label}`,
+        label: `${mark(patterns !== "")} ${FILTER_OPTIONS[field].label}`,
         description: patterns || undefined,
-        detail: FILTER_OPTIONS[field].detail,
         choice: { kind: "editFilter", field },
       };
     }),
@@ -3009,7 +3008,7 @@ function pickFilterPatterns(
   });
   const pick = vscode.window.createQuickPick<PatternItem>();
   pick.title = option.label;
-  pick.placeholder = `${option.example}. Separate patterns with commas.`;
+  pick.placeholder = `${option.prompt}, ${option.example}. Separate patterns with commas.`;
   Reflect.set(pick, "sortByLabel", false);
   pick.items = base;
   pick.activeItems = base.filter((item) => item.patterns === currentPatterns);

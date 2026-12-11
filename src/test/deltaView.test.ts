@@ -1843,6 +1843,37 @@ suite("View Modes control", function () {
     );
   });
 
+  test("every row is one line high so that the whole menu fits", () => {
+    const items = viewModeItems({
+      mode: "review",
+      layout: "tree",
+      fileScope: "changed",
+      fileFilter: { include: "src/**", exclude: "*.test.*", enabled: true },
+    });
+
+    assert.deepStrictEqual(
+      items.filter((item) => item.detail !== undefined).map((item) => item.label),
+      [],
+    );
+    assert.deepStrictEqual(
+      items
+        .filter((item) => item.kind !== vscode.QuickPickItemKind.Separator)
+        .map((item) => [item.label, item.description]),
+      [
+        ["$(blank) Staging", "grouped into Committed, Staged and Working Tree"],
+        ["$(blank) Delta", "one row per file, with stage and unstage controls"],
+        ["$(check) Review", "one row per file, ticked off as you review it"],
+        ["$(check) Tree", "files nested in their folders"],
+        ["$(blank) Flat", "one list, with the folder beside each name"],
+        ["$(check) Changed Only", "only files that differ from Compare To"],
+        ["$(blank) All Files", "the whole file tree"],
+        ["$(check) Files to Include", "src/**"],
+        ["$(check) Files to Exclude", "*.test.*"],
+        ["$(close) Clear Filter", "show every file again"],
+      ],
+    );
+  });
+
   test("Staging mode offers no file scope", () => {
     assert.deepStrictEqual(
       labels(
@@ -1949,7 +1980,7 @@ suite("View Modes control", function () {
         ["Filter", undefined],
         ["$(blank) Files to Include", undefined],
         ["$(check) Files to Exclude", "*.test.*,dist/"],
-        ["$(close) Clear Filter", undefined],
+        ["$(close) Clear Filter", "show every file again"],
       ],
     );
   });
@@ -2110,8 +2141,8 @@ suite("View Modes control", function () {
       assert.deepStrictEqual(
         pick.items.slice(-2).map((item) => [item.label, item.description]),
         [
-          ["$(blank) Files to Include", "src/**"],
-          ["$(blank) Files to Exclude", "*.test.*"],
+          ["$(blank) Files to Include", undefined],
+          ["$(blank) Files to Exclude", undefined],
         ],
       );
     });
