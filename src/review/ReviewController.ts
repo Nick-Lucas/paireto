@@ -37,6 +37,7 @@ import type {
   ChangesMode,
   CompareTo,
   FileFilter,
+  FileFilterField,
   FileGroup,
   FileLayout,
   FileScope,
@@ -1131,6 +1132,10 @@ export class ReviewController implements vscode.Disposable {
         fileFilter: this.fileFilter,
       }),
       (choice) => this.applyViewMode(choice),
+      {
+        recent: (field) => this.store.getFileFilterHistory(field),
+        remember: (field, patterns) => this.store.addFileFilterHistory(field, patterns),
+      },
     );
   }
 
@@ -2797,9 +2802,12 @@ export type ViewModeChoice =
   | { kind: "fileScope"; fileScope: FileScope }
   | { kind: "fileFilter"; fileFilter: FileFilter };
 
-type FilterField = "include" | "exclude";
+type ViewModeAction = ViewModeChoice | { kind: "editFilter"; field: FileFilterField };
 
-type ViewModeAction = ViewModeChoice | { kind: "editFilter"; field: FilterField };
+export interface FilterHistory {
+  recent(field: FileFilterField): string[];
+  remember(field: FileFilterField, patterns: string): Promise<void>;
+}
 
 export interface ViewModeSettings {
   mode: ChangesMode;
@@ -2846,20 +2854,21 @@ const FILE_SCOPE_OPTIONS: { fileScope: FileScope; label: string; detail: string 
   },
 ];
 
-const FILTER_OPTIONS: Record<FilterField, { label: string; detail: string; example: string }> = {
-  include: {
-    label: "Files to Include",
-    detail: "Show only files that match these patterns",
-    example: "e.g. src/**, *.ts",
-  },
-  exclude: {
-    label: "Files to Exclude",
-    detail: "Hide files that match these patterns",
-    example: "e.g. *.test.*, *.spec.*, .next, dist/",
-  },
-};
+const FILTER_OPTIONS: Record<FileFilterField, { label: string; detail: string; example: string }> =
+  {
+    include: {
+      label: "Files to Include",
+      detail: "Show only files that match these patterns",
+      example: "e.g. src/**, *.ts",
+    },
+    exclude: {
+      label: "Files to Exclude",
+      detail: "Hide files that match these patterns",
+      example: "e.g. *.test.*, *.spec.*, .next, dist/",
+    },
+  };
 
-const FILTER_FIELDS: FilterField[] = ["include", "exclude"];
+const FILTER_FIELDS: FileFilterField[] = ["include", "exclude"];
 
 export function viewModeItems({
   mode,
@@ -2938,6 +2947,7 @@ function sameChoice(a: ViewModeAction | undefined, b: ViewModeAction): boolean {
 export function openViewModePicker(
   current: () => ViewModeSettings,
   apply: (choice: ViewModeChoice) => Promise<void>,
+  history: FilterHistory,
   focus?: ViewModeAction,
 ): vscode.QuickPick<ViewModeItem> {
   const pick = vscode.window.createQuickPick<ViewModeItem>();
@@ -2959,8 +2969,8 @@ export function openViewModePicker(
       return;
     }
     if (choice.kind === "editFilter") {
-      await editFilterPatterns(choice.field, current, apply);
-      openViewModePicker(current, apply, choice);
+      await pickFilterPatterns(choice.field, current, apply, history);
+      openViewModePicker(current, apply, history, choice);
       return;
     }
     await apply(choice);
@@ -2971,38 +2981,82 @@ export function openViewModePicker(
   return pick;
 }
 
-function editFilterPatterns(
-  field: FilterField,
+type PatternItem = vscode.QuickPickItem & { patterns: string };
+
+function pickFilterPatterns(
+  field: FileFilterField,
   current: () => ViewModeSettings,
   apply: (choice: ViewModeChoice) => Promise<void>,
+  history: FilterHistory,
 ): Promise<void> {
   const option = FILTER_OPTIONS[field];
   const before = current().fileFilter;
+  const currentPatterns = before[field].trim();
+  const recent = history.recent(field);
+  const listed =
+    currentPatterns && !recent.includes(currentPatterns) ? [currentPatterns, ...recent] : recent;
+  const base: PatternItem[] = [
+    ...listed.map((patterns) => ({
+      label: `$(history) ${patterns}`,
+      description: patterns === currentPatterns ? "current" : undefined,
+      patterns,
+    })),
+    { label: "$(circle-slash) No patterns", patterns: "" },
+  ];
   const withPatterns = (patterns: string): ViewModeChoice => ({
     kind: "fileFilter",
     fileFilter: { ...before, [field]: patterns, enabled: true },
   });
-  const box = vscode.window.createInputBox();
-  box.title = option.label;
-  box.prompt = `${option.detail}. Separate patterns with commas.`;
-  box.placeholder = option.example;
-  box.value = before[field];
+  const pick = vscode.window.createQuickPick<PatternItem>();
+  pick.title = option.label;
+  pick.placeholder = `${option.example}. Separate patterns with commas.`;
+  Reflect.set(pick, "sortByLabel", false);
+  pick.items = base;
+  pick.activeItems = base.filter((item) => item.patterns === currentPatterns);
   let accepted = false;
   return new Promise((resolve) => {
-    box.onDidChangeValue((value) => void apply(withPatterns(value)));
-    box.onDidAccept(async () => {
-      accepted = true;
-      await apply(withPatterns(box.value));
-      box.hide();
+    pick.onDidChangeValue((value) => {
+      const typed = value.trim();
+      const known = base.find((item) => item.patterns === typed);
+      if (!typed || known) {
+        pick.items = base;
+        pick.activeItems = known ? [known] : [];
+        return;
+      }
+      const typedItem: PatternItem = {
+        label: `$(add) ${typed}`,
+        description: "new patterns",
+        patterns: typed,
+        alwaysShow: true,
+      };
+      pick.items = [typedItem, ...base];
+      pick.activeItems = [typedItem];
     });
-    box.onDidHide(async () => {
-      box.dispose();
+    pick.onDidChangeActive(([item]) => {
+      if (item && !accepted) {
+        void apply(withPatterns(item.patterns));
+      }
+    });
+    pick.onDidAccept(async () => {
+      const [item] = pick.activeItems;
+      if (!item) {
+        return;
+      }
+      accepted = true;
+      await apply(withPatterns(item.patterns));
+      if (item.patterns) {
+        await history.remember(field, item.patterns);
+      }
+      pick.hide();
+    });
+    pick.onDidHide(async () => {
+      pick.dispose();
       if (!accepted) {
         await apply({ kind: "fileFilter", fileFilter: before });
       }
       resolve();
     });
-    box.show();
+    pick.show();
   });
 }
 

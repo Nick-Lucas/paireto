@@ -8,11 +8,23 @@ import * as vscode from "vscode";
 
 import { StateKeys } from "../config.js";
 import { NO_FILE_FILTER } from "../review/fileFilter.js";
-import type { ChangesMode, CompareTo, FileFilter, FileLayout, FileScope } from "../types.js";
+import type {
+  ChangesMode,
+  CompareTo,
+  FileFilter,
+  FileFilterField,
+  FileLayout,
+  FileScope,
+} from "../types.js";
 import type { ReviewThread } from "../review/reviewTypes.js";
 
 const DEFAULT_COMPARE_TO: CompareTo = { kind: "head" };
 const MAX_RECENT_REFS = 3;
+const MAX_FILTER_HISTORY = 5;
+const FILTER_HISTORY_KEYS: Record<FileFilterField, string> = {
+  include: StateKeys.fileFilterIncludeHistory,
+  exclude: StateKeys.fileFilterExcludeHistory,
+};
 
 export class ReviewStore {
   constructor(private readonly memento: vscode.Memento) {}
@@ -55,6 +67,18 @@ export class ReviewStore {
 
   async setFileFilter(value: FileFilter): Promise<void> {
     await this.memento.update(StateKeys.fileFilter, value);
+  }
+
+  getFileFilterHistory(field: FileFilterField): string[] {
+    return this.memento.get<string[]>(FILTER_HISTORY_KEYS[field], []);
+  }
+
+  async addFileFilterHistory(field: FileFilterField, patterns: string): Promise<void> {
+    const next = [
+      patterns,
+      ...this.getFileFilterHistory(field).filter((recent) => recent !== patterns),
+    ].slice(0, MAX_FILTER_HISTORY);
+    await this.memento.update(FILTER_HISTORY_KEYS[field], next);
   }
 
   getRecentRefs(): string[] {

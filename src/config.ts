@@ -101,6 +101,8 @@ export const StateKeys = {
   changesMode: "paireto.changesMode",
   fileScope: "paireto.fileScope",
   fileFilter: "paireto.fileFilter",
+  fileFilterIncludeHistory: "paireto.fileFilterIncludeHistory",
+  fileFilterExcludeHistory: "paireto.fileFilterExcludeHistory",
   seenFiles: "paireto.seenFiles",
   recentRefs: "paireto.recentRefs",
   vizView: "paireto.vizView",

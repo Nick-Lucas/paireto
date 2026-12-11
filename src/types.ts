@@ -14,6 +14,8 @@ export type ChangesMode = "staging" | "delta" | "review";
 
 export type FileScope = "changed" | "all";
 
+export type FileFilterField = "include" | "exclude";
+
 export interface FileFilter {
   include: string;
   exclude: string;
