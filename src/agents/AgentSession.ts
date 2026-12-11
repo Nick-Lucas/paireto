@@ -46,6 +46,8 @@ const SUBAGENT_STALE_MS = 600_000;
 /** States that represent the agent actively working (and so can go stale after an interrupt). */
 const ACTIVE_STATES: ReadonlySet<AgentState> = new Set<AgentState>(["thinking", "toolRunning"]);
 
+const NO_TURN_STATES: ReadonlySet<AgentState> = new Set<AgentState>(["idle", "ended"]);
+
 /** States where the agent has paused and wants the user — entering one of these "finishes" a turn. */
 const NEEDS_ATTENTION: ReadonlySet<AgentState> = new Set<AgentState>([
   "stopped",
@@ -220,6 +222,9 @@ export class AgentSession {
         break;
       case "notification": {
         const wanted = stateForNotification(event.notificationKind);
+        if (wanted === "stopped" && NO_TURN_STATES.has(this.state)) {
+          break;
+        }
         if (wanted) {
           this.state = wanted;
         }

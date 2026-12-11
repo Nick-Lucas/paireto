@@ -1260,6 +1260,45 @@ suite("AgentSessionService attention (needs-you ping / needsAttention)", () => {
     }
   });
 
+  test("an idle_prompt Notification on a fresh session (no turn yet) never pings", async () => {
+    const { svc, fired } = mkSvc();
+    try {
+      ingestWire(svc, ev("SessionStart"));
+      ingestWire(svc, mkHookEvent("Notification", { notification_type: "idle_prompt" }));
+      await tick();
+      assert.deepStrictEqual(fired, []);
+      assert.strictEqual(session(svc).state, "idle");
+      assert.strictEqual(session(svc).needsAttention, false);
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  test("an idle_prompt Notification that creates the row never pings", async () => {
+    const { svc, fired } = mkSvc();
+    try {
+      ingestWire(svc, mkHookEvent("Notification", { notification_type: "idle_prompt" }));
+      await tick();
+      assert.deepStrictEqual(fired, []);
+      assert.strictEqual(session(svc).state, "idle");
+    } finally {
+      svc.dispose();
+    }
+  });
+
+  test("an idle_prompt Notification mid-turn still ends the turn and pings", async () => {
+    const { svc, fired } = mkSvc();
+    try {
+      ingestWire(svc, ev("SessionStart"));
+      ingestWire(svc, ev("UserPromptSubmit"));
+      ingestWire(svc, mkHookEvent("Notification", { notification_type: "idle_prompt" }));
+      await tick();
+      assert.deepStrictEqual(fired, ["stopped"]);
+    } finally {
+      svc.dispose();
+    }
+  });
+
   test("an informational Notification changes nothing and never pings", async () => {
     const { svc, fired } = mkSvc();
     try {
