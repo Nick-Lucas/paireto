@@ -692,6 +692,8 @@ const KIRO_SCOPED_ID_KEYS = new Set([
  */
 const KIRO_CURRENT_DATE = /Date: [A-Z][a-z]+ \d{1,2}, \d{4}\nDay of Week: [A-Z][a-z]+/g;
 
+const KIRO_SESSION_ID = /Session ID: sess_[0-9a-f-]+/g;
+
 /**
  * Kiro stamps its OWN build into a request: `{"origin":"KIRO_CLI","version":"2.18.0"}`, and some
  * releases send the origin without the version. Pinning either would expire each cassette on the
@@ -704,8 +706,10 @@ function normalizeKiroOrigin(object: Record<string, unknown>): void {
   }
 }
 
-function normalizeKiroDates(value: string): string {
-  return value.replace(KIRO_CURRENT_DATE, "Date: NORMALIZED\nDay of Week: NORMALIZED");
+function normalizeKiroPromptText(value: string): string {
+  return value
+    .replace(KIRO_CURRENT_DATE, "Date: NORMALIZED\nDay of Week: NORMALIZED")
+    .replace(KIRO_SESSION_ID, "Session ID: NORMALIZED");
 }
 
 /**
@@ -736,7 +740,7 @@ export function normalizeKiroBody(raw: string): string {
         continue;
       }
       if (typeof value === "string" && !KIRO_SCOPED_ID_KEYS.has(key)) {
-        object[key] = normalizeKiroDates(value);
+        object[key] = normalizeKiroPromptText(value);
         continue;
       }
       if (!KIRO_SCOPED_ID_KEYS.has(key) || typeof value !== "string" || value === "") {
