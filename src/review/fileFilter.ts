@@ -1,6 +1,7 @@
 import picomatch from "picomatch";
 
 import type { FileFilter } from "../types.js";
+import { renameTargets } from "./delta.js";
 import type { RepositoryReviewState } from "./ReviewController.js";
 
 export const NO_FILE_FILTER: FileFilter = { include: "", exclude: "", enabled: false };
@@ -91,9 +92,10 @@ export function visibleRepository(
     return cached.repository;
   }
   const matches = fileFilterMatcher(filter);
-  const keep = <F extends { path: string }>(files: F[]): F[] =>
-    files.filter((file) => matches(file.path));
   const { changes } = repository;
+  const rowPath = renameTargets(changes);
+  const keep = <F extends { path: string }>(files: F[]): F[] =>
+    files.filter((file) => matches(rowPath(file.path)));
   const visible: RepositoryReviewState = {
     ...repository,
     files: repository.files?.filter(matches),

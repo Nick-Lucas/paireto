@@ -980,6 +980,83 @@ suite("File filter — every view mode", () => {
     ]);
   });
 
+  const renamedOutOfTests = repository(
+    [
+      layer("src/old.test.ts", "unstaged", { status: "D" }),
+      layer("src/new.ts", "unstaged", { status: "U" }),
+    ],
+    [net("src/new.ts", { status: "R", oldPath: "src/old.test.ts" })],
+  );
+  const deltaRows = (tree: TreeUnderTest): object[] =>
+    tree.getChildren(filesSection(tree)).map((node) => {
+      const { delta } = node as unknown as { delta: DeltaFile };
+      return {
+        path: delta.path,
+        oldPath: delta.oldPath,
+        status: delta.status,
+        layers: delta.layers.map((l) => `${l.path}:${l.status}`),
+      };
+    });
+
+  test("a rename whose new path matches keeps its old path in the same row", () => {
+    const tree = treeIn(
+      "delta",
+      new SeenFiles(new MemoryMemento()),
+      renamedOutOfTests,
+      "flat",
+      "changed",
+      exclude,
+    );
+
+    assert.deepStrictEqual(deltaRows(tree), [
+      {
+        path: "src/new.ts",
+        oldPath: "src/old.test.ts",
+        status: "R",
+        layers: ["src/old.test.ts:D", "src/new.ts:U"],
+      },
+    ]);
+  });
+
+  test("a rename whose new path is hidden hides its old path too", () => {
+    const renamedIntoTests = repository(
+      [
+        layer("src/old.ts", "unstaged", { status: "D" }),
+        layer("src/new.test.ts", "unstaged", { status: "U" }),
+      ],
+      [net("src/new.test.ts", { status: "R", oldPath: "src/old.ts" })],
+    );
+    const tree = treeIn(
+      "staging",
+      new SeenFiles(new MemoryMemento()),
+      renamedIntoTests,
+      "flat",
+      "changed",
+      exclude,
+    );
+
+    assert.deepStrictEqual(
+      tree.getChildren(filesSection(tree)).map((node) => tree.getTreeItem(node).label),
+      ["No changes match the filter"],
+    );
+  });
+
+  test("Stage All stages both halves of a rename whose new path matches", async () => {
+    const staged: string[] = [];
+    const controller = Object.assign(Object.create(ReviewController.prototype), {
+      fileFilter: exclude,
+      repositoryStates: new Map([[REPO, renamedOutOfTests]]),
+      stageFiles: (files: RepoChangedFile[]) => {
+        staged.push(...files.map((file) => file.path));
+        return Promise.resolve();
+      },
+    }) as { stageAll(target: BulkTargetArg): Promise<void> };
+
+    await controller.stageAll(BulkTargetArg.parse({ repoRoot: REPO }));
+
+    assert.deepStrictEqual(staged, ["src/old.test.ts", "src/new.ts"]);
+  });
+
   test("the view badge counts only the matching uncommitted files", () => {
     const tree = treeIn(
       "delta",

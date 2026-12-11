@@ -119,7 +119,7 @@ export function deletedFromDisk(changes: Pick<RepositoryChangesModel, FileGroup>
   );
 }
 
-function renameTargets(changes: RepositoryChangesModel): (path: string) => string {
+export function renameTargets(changes: RepositoryChangesModel): (path: string) => string {
   const livePaths = new Set(changes.net.filter((net) => net.status !== "D").map((net) => net.path));
   const renamedTo = new Map<string, string>();
   for (const entry of [...LAYER_ORDER.flatMap((group) => changes[group]), ...changes.net]) {
