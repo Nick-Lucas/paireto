@@ -1869,7 +1869,7 @@ suite("View Modes control", function () {
         ["$(blank) All Files", "the whole file tree"],
         ["$(check) Files to Include", "src/**"],
         ["$(check) Files to Exclude", "*.test.*"],
-        ["$(close) Clear Filter", "show every file again"],
+        ["$(circle-slash) Disable Filters", "show every file, keep the patterns"],
       ],
     );
   });
@@ -1966,7 +1966,7 @@ suite("View Modes control", function () {
     });
   });
 
-  test("an active filter is ticked, shows its patterns, and offers Clear Filter", () => {
+  test("an active filter is ticked, shows its patterns, and offers Disable Filters", () => {
     const items = viewModeItems({
       mode: "staging",
       layout: "tree",
@@ -1980,7 +1980,26 @@ suite("View Modes control", function () {
         ["Filter", undefined],
         ["$(blank) Files to Include", undefined],
         ["$(check) Files to Exclude", "*.test.*,dist/"],
-        ["$(close) Clear Filter", "show every file again"],
+        ["$(circle-slash) Disable Filters", "show every file, keep the patterns"],
+      ],
+    );
+  });
+
+  test("a disabled filter with saved patterns offers Enable Filters and no ticks", () => {
+    const items = viewModeItems({
+      mode: "staging",
+      layout: "tree",
+      fileScope: "changed",
+      fileFilter: { include: "src/**", exclude: "*.test.*", enabled: false },
+    });
+
+    assert.deepStrictEqual(
+      items.slice(-4).map((item) => [item.label, item.description]),
+      [
+        ["Filter", undefined],
+        ["$(blank) Files to Include", undefined],
+        ["$(blank) Files to Exclude", undefined],
+        ["$(filter) Enable Filters", "src/** · not *.test.*"],
       ],
     );
   });
@@ -2117,34 +2136,44 @@ suite("View Modes control", function () {
     });
   });
 
-  test("Clear Filter turns the filter off and keeps both pattern lists", async () => {
+  test("Disable Filters and Enable Filters toggle the filter and stay on the toggle row", async () => {
     const { controller, saved } = controllerWith("review", "tree", "changed", {
       include: "src/**",
       exclude: "*.test.*",
       enabled: true,
     });
 
-    await withPicker(controller, async ({ pick }) => {
-      await highlight(pick, "Clear Filter");
+    await withPicker(controller, async ({ pick, hidden }) => {
+      await highlight(pick, "Disable Filters");
       await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
-      await until(() => saved.fileFilter !== undefined, "Clear Filter must save");
+      await until(
+        () => labels(pick.activeItems).includes("$(filter) Enable Filters"),
+        "the toggle row must stay highlighted as Enable Filters",
+      );
 
       assert.deepStrictEqual(saved.fileFilter, {
         include: "src/**",
         exclude: "*.test.*",
         enabled: false,
       });
-      await until(
-        () => !labels(pick.items).some((label) => label.endsWith("Clear Filter")),
-        "Clear Filter must leave the picker once no filter is on",
-      );
       assert.deepStrictEqual(
-        pick.items.slice(-2).map((item) => [item.label, item.description]),
-        [
-          ["$(blank) Files to Include", undefined],
-          ["$(blank) Files to Exclude", undefined],
-        ],
+        pick.items.slice(-3).map((item) => item.label),
+        ["$(blank) Files to Include", "$(blank) Files to Exclude", "$(filter) Enable Filters"],
       );
+
+      await settled(pick);
+      await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+      await until(
+        () => labels(pick.activeItems).includes("$(circle-slash) Disable Filters"),
+        "the toggle row must stay highlighted as Disable Filters",
+      );
+
+      assert.deepStrictEqual(saved.fileFilter, {
+        include: "src/**",
+        exclude: "*.test.*",
+        enabled: true,
+      });
+      assert.strictEqual(hidden(), false, "the picker must stay open after a toggle");
     });
   });
 

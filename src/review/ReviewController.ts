@@ -2802,7 +2802,10 @@ export type ViewModeChoice =
   | { kind: "fileScope"; fileScope: FileScope }
   | { kind: "fileFilter"; fileFilter: FileFilter };
 
-type ViewModeAction = ViewModeChoice | { kind: "editFilter"; field: FileFilterField };
+type ViewModeAction =
+  | ViewModeChoice
+  | { kind: "editFilter"; field: FileFilterField }
+  | { kind: "toggleFilter" };
 
 export interface FilterHistory {
   recent(field: FileFilterField): string[];
@@ -2888,15 +2891,23 @@ export function viewModeItems({
             choice: { kind: "fileScope", fileScope: option.fileScope },
           })),
         ];
-  const clearItems: ViewModeItem[] = fileFilterActive(fileFilter)
+  const toggleItems: ViewModeItem[] = fileFilterActive(fileFilter)
     ? [
         {
-          label: "$(close) Clear Filter",
-          description: "show every file again",
-          choice: { kind: "fileFilter", fileFilter: { ...fileFilter, enabled: false } },
+          label: "$(circle-slash) Disable Filters",
+          description: "show every file, keep the patterns",
+          choice: { kind: "toggleFilter" },
         },
       ]
-    : [];
+    : fileFilterActive({ ...fileFilter, enabled: true })
+      ? [
+          {
+            label: "$(filter) Enable Filters",
+            description: savedPatterns(fileFilter),
+            choice: { kind: "toggleFilter" },
+          },
+        ]
+      : [];
   return [
     { label: "View", kind: vscode.QuickPickItemKind.Separator },
     ...MODE_OPTIONS.map((option): ViewModeItem => ({
@@ -2920,8 +2931,12 @@ export function viewModeItems({
         choice: { kind: "editFilter", field },
       };
     }),
-    ...clearItems,
+    ...toggleItems,
   ];
+}
+
+function savedPatterns({ include, exclude }: FileFilter): string {
+  return [include.trim(), exclude.trim() && `not ${exclude.trim()}`].filter(Boolean).join(" · ");
 }
 
 function choiceValue(choice: ViewModeAction): string {
@@ -2936,6 +2951,8 @@ function choiceValue(choice: ViewModeAction): string {
       return `${choice.fileFilter.enabled}\0${choice.fileFilter.include}\0${choice.fileFilter.exclude}`;
     case "editFilter":
       return choice.field;
+    case "toggleFilter":
+      return "toggle";
   }
 }
 
@@ -2965,6 +2982,15 @@ export function openViewModePicker(
   pick.onDidAccept(async () => {
     const choice = pick.selectedItems[0]?.choice;
     if (!choice) {
+      return;
+    }
+    if (choice.kind === "toggleFilter") {
+      const { fileFilter } = current();
+      await apply({
+        kind: "fileFilter",
+        fileFilter: { ...fileFilter, enabled: !fileFilter.enabled },
+      });
+      render(choice);
       return;
     }
     if (choice.kind === "editFilter") {
