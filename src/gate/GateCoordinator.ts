@@ -2,12 +2,12 @@
 // PENDING agents. Only ONE gate is *foreground* at a time — it occupies the editor/comment surfaces
 // and is the target of the shared Approve / Send-Feedback commands — but multiple may be pending
 // (their agents blocked on the socket). The user switches the foreground by clicking an agent; the
-// backgrounded gate is hidden, NOT resolved, and can be returned to. The integrated terminal panel
-// is hidden while any gate is foreground and restored once none is.
+// backgrounded gate is hidden, NOT resolved, and can be returned to. The integrated terminal gets
+// focus once no gate is foreground, so the user lands back on the agent after sending a review.
 
 import * as vscode from "vscode";
 
-import { hideBottomPanel, showTerminalPanel } from "./tabs.js";
+import { focusTerminal } from "./tabs.js";
 
 export type GateKind = "plan" | "review" | "guided";
 
@@ -41,13 +41,10 @@ export class GateCoordinator implements vscode.Disposable {
   private readonly changeEmitter = new vscode.EventEmitter<void>();
   /** Fires whenever the set of pending gates or the foreground changes (drives the Agents panel). */
   readonly onDidChange = this.changeEmitter.event;
-  /** True while we've hidden the bottom panel for a foreground gate (so we only restore our own). */
-  private panelHidden = false;
 
   constructor(
-    // Injectable so unit tests can run without touching the real VS Code panel.
-    private readonly hidePanel: () => Promise<void> | void = hideBottomPanel,
-    private readonly showPanel: () => Promise<void> | void = showTerminalPanel,
+    // Injectable so unit tests can run without touching the real VS Code terminal.
+    private readonly focusAgentTerminal: () => Promise<void> | void = focusTerminal,
   ) {}
 
   /** The foreground gate's session (target of the shared Approve / Send-Feedback commands). */
@@ -127,7 +124,7 @@ export class GateCoordinator implements vscode.Disposable {
       if (next) {
         await this.setForeground(next.id);
       } else {
-        await this.applyPanel(undefined);
+        await this.refocusTerminal();
       }
     }
     this.changeEmitter.fire();
@@ -151,24 +148,14 @@ export class GateCoordinator implements vscode.Disposable {
     const next = this.foregroundEntry;
     if (next) {
       await next.foreground();
-      await this.applyPanel(next.kind);
     }
   }
 
-  /** Hide the bottom panel while any gate is foreground; restore it when none is. */
-  private async applyPanel(kind: GateKind | undefined): Promise<void> {
+  private async refocusTerminal(): Promise<void> {
     try {
-      if (kind !== undefined) {
-        if (!this.panelHidden) {
-          this.panelHidden = true;
-          await this.hidePanel();
-        }
-      } else if (this.panelHidden) {
-        this.panelHidden = false;
-        await this.showPanel();
-      }
+      await this.focusAgentTerminal();
     } catch {
-      /* panel commands are best-effort */
+      /* terminal focus is best-effort */
     }
   }
 

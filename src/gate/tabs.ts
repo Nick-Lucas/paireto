@@ -1,6 +1,6 @@
-// Small helpers for closing editor tabs by URI/scheme and toggling the bottom panel. Used by the
-// gate flows to auto-close a resolved plan, sweep leftover virtual diff tabs (so they stop showing
-// up in full-text search), and hide/show the terminal panel during plan review.
+// Small helpers for closing editor tabs by URI/scheme and focusing the terminal. Used by the gate
+// flows to auto-close a resolved plan, sweep leftover virtual diff tabs (so they stop showing up in
+// full-text search), and return focus to the terminal once a review is sent back.
 
 import * as vscode from "vscode";
 
@@ -53,12 +53,7 @@ export async function closeDiffTabsWithBaseScheme(scheme: string): Promise<void>
   );
 }
 
-/** Hide the bottom Panel (where the integrated terminal lives). */
-export async function hideBottomPanel(): Promise<void> {
-  await vscode.commands.executeCommand("workbench.action.closePanel");
-}
-
-/** Reopen + focus the integrated terminal (restores the panel hidden by {@link hideBottomPanel}). */
-export async function showTerminalPanel(): Promise<void> {
+/** Reveal + focus the integrated terminal. */
+export async function focusTerminal(): Promise<void> {
   await vscode.commands.executeCommand("workbench.action.terminal.focus");
 }

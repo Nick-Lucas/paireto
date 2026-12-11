@@ -770,10 +770,7 @@ suite("GateCoordinator (foreground registry)", () => {
     },
   });
   test("first registered gate is foreground; a second stays pending", async () => {
-    const c = new GateCoordinator(
-      async () => {},
-      async () => {},
-    );
+    const c = new GateCoordinator(async () => {});
     const log: string[] = [];
     await c.register(makeEntry("a", "plan", log));
     await c.register(makeEntry("b", "plan", log));
@@ -784,10 +781,7 @@ suite("GateCoordinator (foreground registry)", () => {
   });
 
   test("switchTo backgrounds the current and foregrounds the target, and back again", async () => {
-    const c = new GateCoordinator(
-      async () => {},
-      async () => {},
-    );
+    const c = new GateCoordinator(async () => {});
     const log: string[] = [];
     await c.register(makeEntry("a", "plan", log));
     await c.register(makeEntry("b", "review", log));
@@ -800,10 +794,7 @@ suite("GateCoordinator (foreground registry)", () => {
   });
 
   test("unregistering the foreground promotes the most-recent remaining gate", async () => {
-    const c = new GateCoordinator(
-      async () => {},
-      async () => {},
-    );
+    const c = new GateCoordinator(async () => {});
     const log: string[] = [];
     await c.register(makeEntry("a", "plan", log));
     await c.register(makeEntry("b", "plan", log));
@@ -813,10 +804,7 @@ suite("GateCoordinator (foreground registry)", () => {
   });
 
   test("current.hasFeedback() reflects the foreground gate (drives which button shows)", async () => {
-    const c = new GateCoordinator(
-      async () => {},
-      async () => {},
-    );
+    const c = new GateCoordinator(async () => {});
     const log: string[] = [];
     await c.register(makeEntry("a", "plan", log, false)); // no comments yet → Approve shows
     assert.strictEqual(c.current?.hasFeedback(), false);
@@ -827,10 +815,7 @@ suite("GateCoordinator (foreground registry)", () => {
   });
 
   test("entryForSession and entriesForRepo", async () => {
-    const c = new GateCoordinator(
-      async () => {},
-      async () => {},
-    );
+    const c = new GateCoordinator(async () => {});
     const log: string[] = [];
     await c.register(makeEntry("a", "plan", log));
     assert.strictEqual(c.entryForSession("a")?.id, "a");
@@ -838,47 +823,24 @@ suite("GateCoordinator (foreground registry)", () => {
     assert.strictEqual(c.entriesForRepo("/other").length, 0);
   });
 
-  test("bottom panel hides for any foreground gate (plan or review), restores only when none remain", async () => {
+  test("a foreground gate leaves the bottom panel open; the terminal gets focus only when no gate remains", async () => {
     const panel: string[] = [];
-    const c = new GateCoordinator(
-      async () => {
-        panel.push("hide");
-      },
-      async () => {
-        panel.push("show");
-      },
-    );
+    const c = new GateCoordinator(async () => {
+      panel.push("focus");
+    });
     const log: string[] = [];
 
-    await c.register(makeEntry("p", "plan", log)); // plan foreground → hide
-    assert.deepStrictEqual(panel, ["hide"]);
+    await c.register(makeEntry("p", "plan", log));
+    await c.register(makeEntry("r", "review", log));
+    await c.switchTo("r");
+    assert.deepStrictEqual(panel, [], "opening and switching gates must not touch the panel");
 
-    await c.register(makeEntry("r", "review", log)); // pending behind the plan
-    await c.switchTo("r"); // plan → review: still a gate foreground, panel stays hidden (no flicker)
-    assert.deepStrictEqual(panel, ["hide"], "switching between gates must not re-toggle the panel");
-
-    await c.unregister("r"); // review resolved → promote the plan, still hidden
-    assert.deepStrictEqual(panel, ["hide"]);
-
-    await c.unregister("p"); // nothing left → restore
-    assert.deepStrictEqual(panel, ["hide", "show"]);
-    assert.strictEqual(c.isActive(), false);
-  });
-
-  test("a review-only foreground also hides the bottom panel", async () => {
-    const panel: string[] = [];
-    const c = new GateCoordinator(
-      async () => {
-        panel.push("hide");
-      },
-      async () => {
-        panel.push("show");
-      },
-    );
-    await c.register(makeEntry("r", "review", []));
-    assert.deepStrictEqual(panel, ["hide"]);
     await c.unregister("r");
-    assert.deepStrictEqual(panel, ["hide", "show"]);
+    assert.deepStrictEqual(panel, [], "the promoted plan keeps focus");
+
+    await c.unregister("p");
+    assert.deepStrictEqual(panel, ["focus"]);
+    assert.strictEqual(c.isActive(), false);
   });
 });
 
