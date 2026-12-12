@@ -1588,6 +1588,45 @@ suite("provider-replay: Kiro session id", () => {
   });
 });
 
+suite("provider-replay: Kiro shell listings", () => {
+  const listing = (command: string, paths: string[]): string =>
+    JSON.stringify({
+      input: [
+        {
+          type: "function_call",
+          call_id: "tooluse_listing",
+          name: "execute_bash",
+          arguments: JSON.stringify({ command }),
+        },
+        {
+          type: "function_call_output",
+          call_id: "tooluse_listing",
+          output: `Output:\n${paths.join("\n")}\n\n\nExit Code: 0`,
+        },
+      ],
+    });
+
+  test("a find listing matches in whatever order the filesystem walks it", () => {
+    const command = "cd /tmp/paireto-e2e-kiro && find docs src -type f | head -20";
+    assert.strictEqual(
+      normalizeKiroBody(
+        listing(command, ["docs/changelog.md", "src/auth/login.ts", "src/ui/button.ts"]),
+      ),
+      normalizeKiroBody(
+        listing(command, ["docs/changelog.md", "src/ui/button.ts", "src/auth/login.ts"]),
+      ),
+    );
+  });
+
+  test("output of a command that is not a listing keeps its order", () => {
+    const command = "cd /tmp/paireto-e2e-kiro && git diff --stat";
+    assert.notStrictEqual(
+      normalizeKiroBody(listing(command, ["src/auth/login.ts", "src/ui/button.ts"])),
+      normalizeKiroBody(listing(command, ["src/ui/button.ts", "src/auth/login.ts"])),
+    );
+  });
+});
+
 // Kiro stamps its own build into every request, so pinning it would expire each cassette on the
 // harness's next version bump in the Dockerfile.
 suite("provider-replay: Kiro CLI version", () => {

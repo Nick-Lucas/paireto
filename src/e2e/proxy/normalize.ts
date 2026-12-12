@@ -508,7 +508,7 @@ export function normalizeCodexBody(raw: string): string {
   }
   normalizeCodexAdditionalTools(body);
   stripInternalMetadata(body);
-  normalizeCodexWorkflowToolResults(body);
+  normalizeResponsesShellResults(body);
   canonicalizeItemIds(body);
   stripPluginVersion(body);
   return JSON.stringify(body);
@@ -559,8 +559,12 @@ const EXEC_COMMAND = /\bcmd\s*:\s*("(?:[^"\\]|\\.)*")/;
  * argument, while `exec` takes JavaScript that calls `exec_command` with it. Both end in the same
  * place — output this normalizer has to read — so both are read here.
  */
-function codexShellCommand(call: Record<string, unknown>): string | undefined {
-  if (call.type === "function_call" && call.name === "bash" && typeof call.arguments === "string") {
+function responsesShellCommand(call: Record<string, unknown>): string | undefined {
+  if (
+    call.type === "function_call" &&
+    (call.name === "bash" || call.name === "execute_bash") &&
+    typeof call.arguments === "string"
+  ) {
     try {
       const args = JSON.parse(call.arguments) as { command?: unknown };
       return typeof args.command === "string" ? args.command : undefined;
@@ -579,7 +583,7 @@ function codexShellCommand(call: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-function normalizeCodexWorkflowToolResults(body: Record<string, unknown>): void {
+function normalizeResponsesShellResults(body: Record<string, unknown>): void {
   if (!Array.isArray(body.input)) {
     return;
   }
@@ -589,7 +593,7 @@ function normalizeCodexWorkflowToolResults(body: Record<string, unknown>): void 
       continue;
     }
     const call = item as Record<string, unknown>;
-    const command = typeof call.call_id === "string" ? codexShellCommand(call) : undefined;
+    const command = typeof call.call_id === "string" ? responsesShellCommand(call) : undefined;
     if (command !== undefined) {
       shellCommands.set(call.call_id as string, command);
     }
@@ -755,6 +759,9 @@ export function normalizeKiroBody(raw: string): string {
     }
   });
   normalizeKiroToolInventory(parsed);
+  if (parsed && typeof parsed === "object") {
+    normalizeResponsesShellResults(parsed as Record<string, unknown>);
+  }
   return JSON.stringify(parsed);
 }
 
