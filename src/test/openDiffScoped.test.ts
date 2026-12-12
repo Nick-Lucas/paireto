@@ -27,6 +27,33 @@ import {
 } from "../review/ReviewController.js";
 import type { FileGroup } from "../types.js";
 
+async function gitCallsDuring<T>(
+  repo: string,
+  run: () => Promise<T>,
+): Promise<{ result: T; calls: string[] }> {
+  const shim = fs.mkdtempSync(path.join(os.tmpdir(), "paireto-git-shim-"));
+  const log = path.join(shim, "calls.log");
+  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  fs.writeFileSync(
+    path.join(shim, "git"),
+    `#!/bin/sh\necho "$*" >> "${log}"\nexec "${realGit}" "$@"\n`,
+    { mode: 0o755 },
+  );
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${shim}${path.delimiter}${originalPath ?? ""}`;
+  try {
+    const result = await run();
+    const calls = fs
+      .readFileSync(log, "utf8")
+      .split("\n")
+      .filter((line) => line.includes(repo));
+    return { result, calls };
+  } finally {
+    process.env.PATH = originalPath;
+    fs.rmSync(shim, { recursive: true, force: true });
+  }
+}
+
 suite("DiffService.changesForPath (scoped per-file git check)", () => {
   const diff = new DiffService();
   let repo: string;
@@ -80,27 +107,11 @@ suite("DiffService.changesForPath (scoped per-file git check)", () => {
   });
 
   test("counts lines only for the scoped paths, not for every changed file", async () => {
-    const shim = fs.mkdtempSync(path.join(os.tmpdir(), "paireto-git-shim-"));
-    const calls = path.join(shim, "calls.log");
-    const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-    fs.writeFileSync(
-      path.join(shim, "git"),
-      `#!/bin/sh\necho "$*" >> "${calls}"\nexec "${realGit}" "$@"\n`,
-      { mode: 0o755 },
+    const { result, calls } = await gitCallsDuring(repo, () =>
+      diff.changesForPath(repo, ["solo.txt"], compareRef),
     );
-    const originalPath = process.env.PATH;
-    process.env.PATH = `${shim}${path.delimiter}${originalPath ?? ""}`;
-    let fresh: ChangedFile[];
-    try {
-      fresh = (await diff.changesForPath(repo, ["solo.txt"], compareRef)).files;
-    } finally {
-      process.env.PATH = originalPath;
-    }
-    const numstats = fs
-      .readFileSync(calls, "utf8")
-      .split("\n")
-      .filter((line) => line.includes(repo) && line.includes("--numstat"));
-    fs.rmSync(shim, { recursive: true, force: true });
+    const fresh = result.files;
+    const numstats = calls.filter((line) => line.includes("--numstat"));
 
     assert.ok(numstats.length > 0, "the scoped check must still count lines");
     assert.deepStrictEqual(
@@ -216,6 +227,67 @@ suite("DiffService.changesForPath (scoped per-file git check)", () => {
       "the committed and Staged comparisons must both remain available",
     );
   });
+});
+
+suite("DiffService.changesForPath with a deletion in the working tree", () => {
+  const diff = new DiffService();
+  let repo: string;
+  const write = (name: string, content: string): void =>
+    fs.writeFileSync(path.join(repo, name), content);
+  const git = (args: string[]): string =>
+    execFileSync("git", args, { cwd: repo }).toString().trim();
+
+  setup(() => {
+    repo = fs.mkdtempSync(path.join(os.tmpdir(), "paireto-scoped-deletion-"));
+    git(["init", "-q"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    write("edited.txt", "edited v1\n");
+    write("removed.txt", "removed v1\n");
+    write("old.txt", "a\nb\nc\nd\ne\nf\ng\nh\n");
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "base"]);
+    write("edited.txt", "edited v2\n");
+    write("scratch.txt", "scratch\n");
+  });
+
+  teardown(() => {
+    fs.rmSync(repo, { recursive: true, force: true });
+  });
+
+  test("a deletion of another file adds no git work to the check of an edited file", async () => {
+    const check = () => diff.changesForPath(repo, ["edited.txt"], null);
+    const withoutDeletion = await gitCallsDuring(repo, check);
+    fs.rmSync(path.join(repo, "removed.txt"));
+    const withDeletion = await gitCallsDuring(repo, check);
+
+    assert.deepStrictEqual(withDeletion.result, withoutDeletion.result);
+    assert.deepStrictEqual(
+      [...withDeletion.calls].sort(),
+      [...withoutDeletion.calls].sort(),
+      "opening an edited file must not pay for pairing renames it is not part of",
+    );
+  });
+
+  for (const asked of ["new.txt", "old.txt"]) {
+    test(`a rename on disk that is not staged is paired when the check asks for ${asked}`, async () => {
+      fs.renameSync(path.join(repo, "old.txt"), path.join(repo, "new.txt"));
+      write("new.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\n");
+
+      const { net } = await diff.changesForPath(repo, [asked], null);
+
+      assert.deepStrictEqual(
+        net.map(({ path, oldPath, status, additions, deletions }) => ({
+          path,
+          oldPath,
+          status,
+          additions,
+          deletions,
+        })),
+        [{ path: "new.txt", oldPath: "old.txt", status: "R", additions: 1, deletions: 0 }],
+      );
+    });
+  }
 });
 
 suite("syncFileForOpenDiff (openDiff's scoped sync, never a full refresh)", () => {
