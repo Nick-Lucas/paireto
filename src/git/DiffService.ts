@@ -189,74 +189,80 @@ export class DiffService {
       this.listChanges(repoRoot, netArgs, "unstaged").catch((): ChangedFile[] => []),
     ]);
 
-    return withUntrackedIntent(
-      repoRoot,
-      plainNet.some((f) => f.status === "D"),
-      async (netEnv) => {
-        const netAll = netEnv
-          ? await this.listChanges(repoRoot, netArgs, "unstaged", netEnv).catch(() => plainNet)
-          : plainNet;
+    return withUntrackedIntent(repoRoot, mayPairUnstagedRename(plainNet, paths), async (netEnv) => {
+      const netAll = netEnv
+        ? await this.listChanges(repoRoot, netArgs, "unstaged", netEnv).catch(() => plainNet)
+        : plainNet;
 
-        const { staged: stagedAll, unstaged: unstagedAll } = collapseConflicts(
-          stagedRaw,
-          unstagedRaw,
-        );
-        const scoped = widenAcrossRenames(paths, [
-          ...stagedAll,
-          ...unstagedAll,
-          ...committedAll,
-          ...netAll,
-        ]);
-        const pathspec =
-          scoped === undefined ? [] : ["--", ...[...scoped].map((p) => `:(literal)${p}`)];
-        const counts = await (unscopedCounts ?? lineCounts(pathspec));
-        if (netEnv) {
-          counts[3] = await numstat(repoRoot, netArgs, pathspec, netEnv);
-        }
-        [stagedRaw, unstagedRaw, committedAll, netAll].forEach((files, index) =>
-          applyCounts(files, counts[index]),
-        );
-        const scope = (files: ChangedFile[]): ChangedFile[] =>
-          scoped === undefined ? files : files.filter((f) => matchesPaths(f, scoped));
-        const staged = scope(stagedAll);
-        const unstaged = scope(unstagedAll);
-
-        const untrackedOut = await (unscopedUntracked ??
-          gitSafe(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", ...pathspec]));
-        const untracked = new Set(splitNul(untrackedOut));
-        for (const p of untracked) {
-          unstaged.push({
-            path: p,
-            status: "U",
-            group: "unstaged",
-            additions: await countLines(repoRoot, p),
-            deletions: 0,
-          });
-        }
-
-        const committed = scope(committedAll);
-        const listed = new Set(netAll.map((f) => f.path));
-        const netFiles = [
-          ...scope(netAll).map((f): ChangedFile =>
-            f.status === "A" && untracked.has(f.path) ? { ...f, status: "U" } : f,
-          ),
-          ...unstaged.filter((f) => f.status === "U" && !listed.has(f.path)),
-        ];
-        const contentIds = await hashWorkingFiles(
+      const { staged: stagedAll, unstaged: unstagedAll } = collapseConflicts(
+        stagedRaw,
+        unstagedRaw,
+      );
+      const scoped = widenAcrossRenames(paths, [
+        ...stagedAll,
+        ...unstagedAll,
+        ...committedAll,
+        ...netAll,
+      ]);
+      const pathspec =
+        scoped === undefined ? [] : ["--", ...[...scoped].map((p) => `:(literal)${p}`)];
+      const counts = await (unscopedCounts ?? lineCounts(pathspec));
+      const renamed = netAll.flatMap((f) =>
+        f.oldPath !== undefined && (scoped === undefined || matchesPaths(f, scoped))
+          ? [f.path, f.oldPath]
+          : [],
+      );
+      if (netEnv && renamed.length > 0) {
+        const renamedCounts = await numstat(
           repoRoot,
-          netFiles.filter((f) => f.status !== "D").map((f) => f.path),
+          netArgs,
+          ["--", ...renamed.map((p) => `:(literal)${p}`)],
+          netEnv,
         );
-        const net = netFiles.map(({ path, oldPath, status, additions, deletions }): NetChange => ({
-          path,
-          oldPath,
-          status,
-          additions,
-          deletions,
-          contentId: status === "D" ? "deleted" : (contentIds.get(path) ?? ""),
-        }));
-        return { staged, unstaged, committed, net };
-      },
-    );
+        counts[3] = new Map([...counts[3], ...renamedCounts]);
+      }
+      [stagedRaw, unstagedRaw, committedAll, netAll].forEach((files, index) =>
+        applyCounts(files, counts[index]),
+      );
+      const scope = (files: ChangedFile[]): ChangedFile[] =>
+        scoped === undefined ? files : files.filter((f) => matchesPaths(f, scoped));
+      const staged = scope(stagedAll);
+      const unstaged = scope(unstagedAll);
+
+      const untrackedOut = await (unscopedUntracked ??
+        gitSafe(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", ...pathspec]));
+      const untracked = new Set(splitNul(untrackedOut));
+      for (const p of untracked) {
+        unstaged.push({
+          path: p,
+          status: "U",
+          group: "unstaged",
+          additions: await countLines(repoRoot, p),
+          deletions: 0,
+        });
+      }
+
+      const committed = scope(committedAll);
+      const tracked = scope(netAll).filter((f) => !(f.status === "A" && untracked.has(f.path)));
+      const listed = new Set(tracked.map((f) => f.path));
+      const netFiles = [
+        ...tracked,
+        ...unstaged.filter((f) => f.status === "U" && !listed.has(f.path)),
+      ];
+      const contentIds = await hashWorkingFiles(
+        repoRoot,
+        netFiles.filter((f) => f.status !== "D").map((f) => f.path),
+      );
+      const net = netFiles.map(({ path, oldPath, status, additions, deletions }): NetChange => ({
+        path,
+        oldPath,
+        status,
+        additions,
+        deletions,
+        contentId: status === "D" ? "deleted" : (contentIds.get(path) ?? ""),
+      }));
+      return { staged, unstaged, committed, net };
+    });
   }
 
   /** Run a name-status diff for one group. Uses {@link git} (throwing) so a transient git failure
@@ -486,6 +492,20 @@ function collapseConflicts(
     staged: staged.filter((f) => !conflicted.has(f.path)),
     unstaged: unstaged.filter((f) => !conflicted.has(f.path) || f.status === "!"),
   };
+}
+
+function mayPairUnstagedRename(net: ChangedFile[], paths: string[]): boolean {
+  const deleted = new Set(net.filter((f) => f.status === "D").map((f) => f.path));
+  if (deleted.size === 0) {
+    return false;
+  }
+  if (paths.length === 0) {
+    return true;
+  }
+  const listed = new Set(
+    net.flatMap((f) => (f.oldPath === undefined ? [f.path] : [f.path, f.oldPath])),
+  );
+  return paths.some((p) => deleted.has(p) || !listed.has(p));
 }
 
 /** True when the file is in the scoped repo-relative path set — by its path or, for a rename, its
